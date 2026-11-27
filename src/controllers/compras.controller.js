@@ -3,25 +3,23 @@ import { pool } from '../config/db.js';
 
 export async function getCompras(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { search = '' } = req.query;
 
     let rows = [];
     try {
-      const [all] = await pool.query('SELECT * FROM Compras ORDER BY 1 DESC LIMIT 200');
+      const [all] = await pool.query(
+        'SELECT * FROM Compras WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) ORDER BY 1 DESC LIMIT 500',
+        [cuentaId]
+      );
       rows = all;
     } catch (err) {
       console.error('Error SELECT * FROM Compras:', err.message);
       return res.json({ success: true, data: [] });
     }
 
-    // Filtrar por cuenta del usuario y no eliminadas
-    let filtered = rows.filter(r => {
-      const rowCuentaId = r.cuenta_id ?? r.IDCuenta ?? r.id_cuenta;
-      const belongsToUser = (rowCuentaId == cuentaId) || (cuentaId == 1 && (rowCuentaId == null || rowCuentaId == 0 || rowCuentaId == 1));
-      const notDeleted = (r.Eliminado != 1 && r.eliminado != 1);
-      return belongsToUser && notDeleted;
-    });
+    let filtered = rows.filter(r => (r.Eliminado != 1 && r.eliminado != 1));
 
     if (search) {
       const term = search.toLowerCase();
@@ -61,7 +59,8 @@ export async function getCompras(req, res, next) {
 
 export async function createCompra(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const compraUuid = uuidv4();
     const data = req.body;
 
@@ -134,16 +133,19 @@ export async function createCompra(req, res, next) {
 
 export async function deleteCompra(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
+    const cleanId = String(uuid).replace(/^COM-/i, '').trim();
+    const numId = /^\d+$/.test(cleanId) ? parseInt(cleanId, 10) : -1;
 
     try {
       await pool.query(
-        'UPDATE Compras SET Eliminado = 1, eliminado = 1 WHERE (uuid = ? OR IDCompra = ? OR id = ?) AND (cuenta_id = ? OR cuenta_id IS NULL)',
-        [uuid, uuid, uuid, cuentaId]
+        'UPDATE Compras SET eliminado = 1 WHERE (uuid = ? OR IDCompra = ?) AND cuenta_id = ?',
+        [uuid, numId, cuentaId]
       );
     } catch (e) {
-      await pool.query('DELETE FROM Compras WHERE uuid = ? OR IDCompra = ? OR id = ?', [uuid, uuid, uuid]);
+      await pool.query('DELETE FROM Compras WHERE (uuid = ? OR IDCompra = ?) AND cuenta_id = ?', [uuid, numId, cuentaId]);
     }
 
     res.json({

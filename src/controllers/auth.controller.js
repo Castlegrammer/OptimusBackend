@@ -258,10 +258,10 @@ export async function updateProfile(req, res, next) {
     if (nombre && String(nombre).trim()) {
       const cleanNombre = String(nombre).trim();
       try {
-        await pool.query(`UPDATE ${targetTable} SET Nombre = ? WHERE id = ? OR IDCuenta = ? OR email = ?`, [cleanNombre, userId, userId, userEmail]);
+        await pool.query(`UPDATE ${targetTable} SET Nombre = ? WHERE id = ?`, [cleanNombre, userId]);
       } catch (e1) {
         try {
-          await pool.query(`UPDATE ${targetTable} SET nombre = ? WHERE id = ? OR IDCuenta = ? OR email = ?`, [cleanNombre, userId, userId, userEmail]);
+          await pool.query(`UPDATE ${targetTable} SET nombre = ? WHERE id = ?`, [cleanNombre, userId]);
         } catch (e2) {}
       }
     }
@@ -269,10 +269,10 @@ export async function updateProfile(req, res, next) {
     if (moneda && String(moneda).trim()) {
       const cleanMoneda = String(moneda).trim().toUpperCase();
       try {
-        await pool.query(`UPDATE ${targetTable} SET Moneda = ? WHERE id = ? OR IDCuenta = ? OR email = ?`, [cleanMoneda, userId, userId, userEmail]);
+        await pool.query(`UPDATE ${targetTable} SET Moneda = ? WHERE id = ?`, [cleanMoneda, userId]);
       } catch (e1) {
         try {
-          await pool.query(`UPDATE ${targetTable} SET moneda = ? WHERE id = ? OR IDCuenta = ? OR email = ?`, [cleanMoneda, userId, userId, userEmail]);
+          await pool.query(`UPDATE ${targetTable} SET moneda = ? WHERE id = ?`, [cleanMoneda, userId]);
         } catch (e2) {}
       }
     }

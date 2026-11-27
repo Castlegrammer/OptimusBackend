@@ -1,8 +1,148 @@
 import { pool } from '../config/db.js';
 
+function getAuthCuentaId(req) {
+  const id = Number(req.user?.id);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  return id;
+}
+
+function formatNowMySQL() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+}
+
+function parseSinceParam(rawSince) {
+  if (!rawSince || typeof rawSince !== 'string') return null;
+  const trimmed = rawSince.trim();
+  if (!trimmed) return null;
+
+  // Formato YYYY-MM-DD simple
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return `${trimmed} 00:00:00`;
+  }
+  // Formato YYYY-MM-DD HH:MM:SS
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 19).replace('T', ' ');
+  }
+  return null;
+}
+
+async function getTableColumns(connection, tableName) {
+  try {
+    const [cols] = await connection.query(`SHOW COLUMNS FROM \`${tableName}\``);
+    return cols.map((c) => c.Field);
+  } catch (e) {
+    return [];
+  }
+}
+
+/**
+ * Upsert seguro y estrictamente aislado por (cuenta_id, uuid).
+ * - Nunca confía en cuenta_id del cliente: siempre fuerza cuentaId del JWT.
+ * - Nunca actualiza un registro de otro usuario (WHERE uuid = ? AND cuenta_id = ?).
+ */
+async function upsertTenantRow(connection, tableName, cols, cuentaId, uuid, candidateFields, skipPkLowerNames = []) {
+  const skipSet = new Set(['id', 'uuid', 'cuenta_id', 'idcuenta', ...skipPkLowerNames]);
+  const insertSkipSet = new Set(['id', ...skipPkLowerNames]);
+
+  const [existing] = await connection.query(
+    `SELECT 1 FROM \`${tableName}\` WHERE \`uuid\` = ? AND \`cuenta_id\` = ? LIMIT 1`,
+    [uuid, cuentaId]
+  );
+
+  // Siempre forzar cuenta_id del JWT
+  const safeFields = {
+    ...candidateFields,
+    cuenta_id: cuentaId,
+    idcuenta: cuentaId,
+    uuid
+  };
+
+  if (existing && existing.length > 0) {
+    const setClauses = [];
+    const setVals = [];
+    for (const col of cols) {
+      const lowerCol = col.toLowerCase();
+      if (skipSet.has(lowerCol)) continue;
+      if (lowerCol in safeFields && safeFields[lowerCol] !== undefined) {
+        setClauses.push(`\`${col}\` = ?`);
+        setVals.push(safeFields[lowerCol]);
+      }
+    }
+    if (setClauses.length > 0) {
+      setVals.push(uuid, cuentaId);
+      await connection.query(
+        `UPDATE \`${tableName}\` SET ${setClauses.join(', ')} WHERE \`uuid\` = ? AND \`cuenta_id\` = ?`,
+        setVals
+      );
+    }
+  } else {
+    const insertCols = [];
+    const insertVals = [];
+    const placeholders = [];
+    for (const col of cols) {
+      const lowerCol = col.toLowerCase();
+      if (insertSkipSet.has(lowerCol)) continue;
+      if (lowerCol in safeFields && safeFields[lowerCol] !== undefined) {
+        insertCols.push(`\`${col}\``);
+        insertVals.push(safeFields[lowerCol]);
+        placeholders.push('?');
+      }
+    }
+    if (insertCols.length > 0) {
+      await connection.query(
+        `INSERT INTO \`${tableName}\` (${insertCols.join(', ')}) VALUES (${placeholders.join(', ')})`,
+        insertVals
+      );
+    }
+  }
+}
+
+/**
+ * SELECT estrictamente filtrado por cuenta_id = ? (y opcionalmente updated_at >= ?).
+ */
+async function selectTenantRows(tableName, cuentaId, sinceSql, extraWhere = '', orderBy = '') {
+  const conditions = ['`cuenta_id` = ?'];
+  const params = [cuentaId];
+
+  if (sinceSql) {
+    conditions.push('`updated_at` >= ?');
+    params.push(sinceSql);
+  }
+  if (extraWhere) {
+    conditions.push(extraWhere);
+  }
+
+  const sql = `SELECT * FROM \`${tableName}\` WHERE ${conditions.join(' AND ')}${orderBy ? ` ${orderBy}` : ''}`;
+
+  try {
+    const [rows] = await pool.query(sql, params);
+    return rows;
+  } catch (err) {
+    // Si la tabla todavía no tiene updated_at, reintentar manteniendo SIEMPRE cuenta_id = ?
+    if (sinceSql && (err.code === 'ER_BAD_FIELD_ERROR' || String(err.message).includes('updated_at'))) {
+      const fallbackConds = ['`cuenta_id` = ?'];
+      if (extraWhere) fallbackConds.push(extraWhere);
+      const fallbackSql = `SELECT * FROM \`${tableName}\` WHERE ${fallbackConds.join(' AND ')}${orderBy ? ` ${orderBy}` : ''}`;
+      const [rows] = await pool.query(fallbackSql, [cuentaId]);
+      return rows;
+    }
+    throw err;
+  }
+}
+
 export async function pushSync(req, res, next) {
+  const cuentaId = getAuthCuentaId(req);
+  if (!cuentaId) {
+    return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+  }
+
   const connection = await pool.getConnection();
-  const cuentaId = req.user?.id || 1;
   const serverTime = new Date().toISOString();
 
   try {
@@ -37,334 +177,315 @@ export async function pushSync(req, res, next) {
     };
 
     // 1. Categorías
-    for (const c of categorias) {
-      try {
-        await connection.query(
-          `INSERT INTO Categorias (cuenta_id, uuid, nombre, eliminado)
-           VALUES (?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             nombre = VALUES(nombre),
-             eliminado = VALUES(eliminado)`,
-          [cuentaId, c.uuid, c.nombre, c.eliminado ? 1 : 0]
-        );
-      } catch (eCat) {
-        await connection.query(
-          `INSERT INTO Categorias (cuenta_id, uuid, Nombre, Eliminado)
-           VALUES (?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             Nombre = VALUES(Nombre),
-             Eliminado = VALUES(Eliminado)`,
-          [cuentaId, c.uuid, c.nombre, c.eliminado ? 1 : 0]
-        );
+    if (categorias.length > 0) {
+      const catCols = await getTableColumns(connection, 'Categorias');
+      for (const c of categorias) {
+        try {
+          await upsertTenantRow(
+            connection,
+            'Categorias',
+            catCols,
+            cuentaId,
+            c.uuid,
+            {
+              nombre: c.nombre || '',
+              eliminado: c.eliminado ? 1 : 0
+            },
+            ['idcategoria']
+          );
+        } catch (eCat) {
+          console.warn('Sync push categoria error:', eCat.message);
+        }
+        syncedUuids.categorias.push(c.uuid);
+        totalProcesados++;
       }
-      syncedUuids.categorias.push(c.uuid);
-      totalProcesados++;
     }
 
     // 2. Clientes
-    for (const c of clientes) {
-      const nowC = new Date();
-      const padC = (n) => String(n).padStart(2, '0');
-      const autoNowC = `${nowC.getFullYear()}-${padC(nowC.getMonth() + 1)}-${padC(nowC.getDate())} ${padC(nowC.getHours())}:${padC(nowC.getMinutes())}:${padC(nowC.getSeconds())}`;
-      const fechaCreacionC = c.fecha_creacion || autoNowC;
-
-      try {
-        await connection.query(
-          `INSERT INTO Clientes (cuenta_id, uuid, nombre, responsable, direccion, telefono, zona, fecha_creacion, eliminado)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             nombre = VALUES(nombre),
-             responsable = VALUES(responsable),
-             direccion = VALUES(direccion),
-             telefono = VALUES(telefono),
-             zona = VALUES(zona),
-             fecha_creacion = COALESCE(VALUES(fecha_creacion), fecha_creacion),
-             eliminado = VALUES(eliminado)`,
-          [cuentaId, c.uuid, c.nombre, c.responsable || '', c.direccion || '', c.telefono || '', c.zona || '', fechaCreacionC, c.eliminado ? 1 : 0]
-        );
-      } catch (errCli) {
+    if (clientes.length > 0) {
+      const cliCols = await getTableColumns(connection, 'Clientes');
+      for (const c of clientes) {
+        const fechaCreacionC = c.fecha_creacion || formatNowMySQL();
         try {
-          await connection.query(
-            `INSERT INTO Clientes (cuenta_id, uuid, Nombre, Responsable, Direccion, Telefono, Zona, fecha_creacion, Eliminado)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-               Nombre = VALUES(Nombre),
-               Responsable = VALUES(Responsable),
-               Direccion = VALUES(Direccion),
-               Telefono = VALUES(Telefono),
-               Zona = VALUES(Zona),
-               fecha_creacion = COALESCE(VALUES(fecha_creacion), fecha_creacion),
-               Eliminado = VALUES(Eliminado)`,
-            [cuentaId, c.uuid, c.nombre, c.responsable || '', c.direccion || '', c.telefono || '', c.zona || '', fechaCreacionC, c.eliminado ? 1 : 0]
+          await upsertTenantRow(
+            connection,
+            'Clientes',
+            cliCols,
+            cuentaId,
+            c.uuid,
+            {
+              nombre: c.nombre || '',
+              responsable: c.responsable || '',
+              direccion: c.direccion || '',
+              telefono: c.telefono || '',
+              zona: c.zona || '',
+              fecha_creacion: fechaCreacionC,
+              eliminado: c.eliminado ? 1 : 0
+            },
+            ['idcliente']
           );
-        } catch (e2) {
-          await connection.query(
-            `INSERT INTO Clientes (cuenta_id, uuid, Nombre, Responsable, Direccion, Telefono, Zona, Eliminado)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-               Nombre = VALUES(Nombre),
-               Responsable = VALUES(Responsable),
-               Direccion = VALUES(Direccion),
-               Telefono = VALUES(Telefono),
-               Zona = VALUES(Zona),
-               Eliminado = VALUES(Eliminado)`,
-            [cuentaId, c.uuid, c.nombre, c.responsable || '', c.direccion || '', c.telefono || '', c.zona || '', c.eliminado ? 1 : 0]
-          );
+        } catch (errCli) {
+          console.warn('Sync push cliente error:', errCli.message);
         }
+        syncedUuids.clientes.push(c.uuid);
+        totalProcesados++;
       }
-      syncedUuids.clientes.push(c.uuid);
-      totalProcesados++;
     }
 
-    // 3. Proveedores (con asignación automática de fecha y hora actual)
-    for (const p of proveedores) {
-      const nowP = new Date();
-      const padP = (n) => String(n).padStart(2, '0');
-      const autoNowP = `${nowP.getFullYear()}-${padP(nowP.getMonth() + 1)}-${padP(nowP.getDate())} ${padP(nowP.getHours())}:${padP(nowP.getMinutes())}:${padP(nowP.getSeconds())}`;
-      const fechaCreacionP = p.fecha_creacion || autoNowP;
-
-      try {
-        await connection.query(
-          `INSERT INTO Proveedores (cuenta_id, uuid, nombre, responsable, direccion, telefono, zona, fecha_creacion, eliminado)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             nombre = VALUES(nombre),
-             responsable = VALUES(responsable),
-             direccion = VALUES(direccion),
-             telefono = VALUES(telefono),
-             zona = VALUES(zona),
-             fecha_creacion = COALESCE(VALUES(fecha_creacion), fecha_creacion),
-             eliminado = VALUES(eliminado)`,
-          [cuentaId, p.uuid, p.nombre, p.responsable || '', p.direccion || '', p.telefono || '', p.zona || '', fechaCreacionP, p.eliminado ? 1 : 0]
-        );
-      } catch (errProv) {
+    // 3. Proveedores
+    if (proveedores.length > 0) {
+      const provCols = await getTableColumns(connection, 'Proveedores');
+      for (const p of proveedores) {
+        const fechaCreacionP = p.fecha_creacion || formatNowMySQL();
         try {
-          await connection.query(
-            `INSERT INTO Proveedores (cuenta_id, uuid, Nombre, Responsable, Direccion, Telefono, Zona, fecha_creacion, Eliminado)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-               Nombre = VALUES(Nombre),
-               Responsable = VALUES(Responsable),
-               Direccion = VALUES(Direccion),
-               Telefono = VALUES(Telefono),
-               Zona = VALUES(Zona),
-               fecha_creacion = COALESCE(VALUES(fecha_creacion), fecha_creacion),
-               Eliminado = VALUES(Eliminado)`,
-            [cuentaId, p.uuid, p.nombre, p.responsable || '', p.direccion || '', p.telefono || '', p.zona || '', fechaCreacionP, p.eliminado ? 1 : 0]
+          await upsertTenantRow(
+            connection,
+            'Proveedores',
+            provCols,
+            cuentaId,
+            p.uuid,
+            {
+              nombre: p.nombre || '',
+              responsable: p.responsable || '',
+              direccion: p.direccion || '',
+              telefono: p.telefono || '',
+              zona: p.zona || '',
+              fecha_creacion: fechaCreacionP,
+              eliminado: p.eliminado ? 1 : 0
+            },
+            ['idproveedor', 'idcliente']
           );
-        } catch (e2) {
-          await connection.query(
-            `INSERT INTO Proveedores (cuenta_id, uuid, Nombre, Responsable, Direccion, Telefono, Zona, Eliminado)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-               Nombre = VALUES(Nombre),
-               Responsable = VALUES(Responsable),
-               Direccion = VALUES(Direccion),
-               Telefono = VALUES(Telefono),
-               Zona = VALUES(Zona),
-               Eliminado = VALUES(Eliminado)`,
-            [cuentaId, p.uuid, p.nombre, p.responsable || '', p.direccion || '', p.telefono || '', p.zona || '', p.eliminado ? 1 : 0]
-          );
+        } catch (errProv) {
+          console.warn('Sync push proveedor error:', errProv.message);
         }
+        syncedUuids.proveedores.push(p.uuid);
+        totalProcesados++;
       }
-      syncedUuids.proveedores.push(p.uuid);
-      totalProcesados++;
     }
 
     // 4. Productos
-    for (const prod of productos) {
-      try {
-        await connection.query(
-          `INSERT INTO Productos (
-             cuenta_id, uuid, nombre, descripcion, categoria, categoria_uuid,
-             proveedor, proveedor_uuid, marca, tamano, color, cantidad,
-             costo, precio, unidad, maximo, minimo, fecha_vencimiento, foto, eliminado
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             nombre = VALUES(nombre),
-             descripcion = VALUES(descripcion),
-             categoria = VALUES(categoria),
-             categoria_uuid = VALUES(categoria_uuid),
-             proveedor = VALUES(proveedor),
-             proveedor_uuid = VALUES(proveedor_uuid),
-             marca = VALUES(marca),
-             tamano = VALUES(tamano),
-             color = VALUES(color),
-             cantidad = VALUES(cantidad),
-             costo = VALUES(costo),
-             precio = VALUES(precio),
-             unidad = VALUES(unidad),
-             maximo = VALUES(maximo),
-             minimo = VALUES(minimo),
-             fecha_vencimiento = VALUES(fecha_vencimiento),
-             foto = VALUES(foto),
-             eliminado = VALUES(eliminado)`,
-          [
-            cuentaId, prod.uuid, prod.nombre, prod.descripcion || '', prod.categoria || '', prod.categoria_uuid || null,
-            prod.proveedor || '', prod.proveedor_uuid || null, prod.marca || '', prod.tamano || '', prod.color || '',
-            prod.cantidad || 0, prod.costo || 0, prod.precio || 0, prod.unidad || 'Unidad', prod.maximo || 0,
-            prod.minimo || 0, prod.fecha_vencimiento || '', prod.foto || null, prod.eliminado ? 1 : 0
-          ]
-        );
-      } catch (eProd) {
-        console.warn('Sync push producto error:', eProd.message);
+    if (productos.length > 0) {
+      const prodCols = await getTableColumns(connection, 'Productos');
+      for (const prod of productos) {
+        try {
+          await upsertTenantRow(
+            connection,
+            'Productos',
+            prodCols,
+            cuentaId,
+            prod.uuid,
+            {
+              nombre: prod.nombre || '',
+              descripcion: prod.descripcion || '',
+              categoria: prod.categoria || '',
+              categoria_uuid: prod.categoria_uuid || null,
+              proveedor: prod.proveedor || '',
+              proveedor_uuid: prod.proveedor_uuid || null,
+              marca: prod.marca || '',
+              tamano: prod.tamano || '',
+              color: prod.color || '',
+              cantidad: parseFloat(prod.cantidad) || 0,
+              costo: parseFloat(prod.costo) || 0,
+              precio: parseFloat(prod.precio) || 0,
+              unidad: prod.unidad || 'Unidad',
+              maximo: parseFloat(prod.maximo) || 0,
+              minimo: parseFloat(prod.minimo) || 0,
+              fecha_vencimiento: prod.fecha_vencimiento || '',
+              foto: prod.foto || null,
+              eliminado: prod.eliminado ? 1 : 0
+            },
+            ['idproducto']
+          );
+        } catch (eProd) {
+          console.warn('Sync push producto error:', eProd.message);
+        }
+        syncedUuids.productos.push(prod.uuid);
+        totalProcesados++;
       }
-      syncedUuids.productos.push(prod.uuid);
-      totalProcesados++;
     }
 
     // 5. Ventas
-    for (const v of ventas) {
-      try {
-        await connection.query(
-          `INSERT INTO Ventas (cuenta_id, uuid, cliente, cliente_uuid, fecha, total, inicial, eliminado)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             cliente = VALUES(cliente),
-             cliente_uuid = VALUES(cliente_uuid),
-             fecha = VALUES(fecha),
-             total = VALUES(total),
-             inicial = VALUES(inicial),
-             eliminado = VALUES(eliminado)`,
-          [cuentaId, v.uuid, v.cliente || '', v.cliente_uuid || null, v.fecha || '', v.total || 0, v.inicial || 0, v.eliminado ? 1 : 0]
-        );
-      } catch (eV) {
-        console.warn('Sync push venta error:', eV.message);
+    if (ventas.length > 0) {
+      const ventaCols = await getTableColumns(connection, 'Ventas');
+      for (const v of ventas) {
+        try {
+          await upsertTenantRow(
+            connection,
+            'Ventas',
+            ventaCols,
+            cuentaId,
+            v.uuid,
+            {
+              cliente: v.cliente || 'Consumidor Final',
+              cliente_uuid: v.cliente_uuid || null,
+              fecha: v.fecha || '',
+              total: parseFloat(v.total) || 0,
+              inicial: parseFloat(v.inicial !== undefined ? v.inicial : v.total) || 0,
+              eliminado: v.eliminado ? 1 : 0
+            },
+            ['idventa']
+          );
+        } catch (eV) {
+          console.warn('Sync push venta error:', eV.message);
+        }
+        syncedUuids.ventas.push(v.uuid);
+        totalProcesados++;
       }
-      syncedUuids.ventas.push(v.uuid);
-      totalProcesados++;
     }
 
     // 6. Venta Detalles
-    for (const vd of venta_detalles) {
-      try {
-        await connection.query(
-          `INSERT INTO VentaDetalles (cuenta_id, uuid, venta_uuid, producto_uuid, producto, cantidad, precio, total, fecha, eliminado)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             venta_uuid = VALUES(venta_uuid),
-             producto_uuid = VALUES(producto_uuid),
-             producto = VALUES(producto),
-             cantidad = VALUES(cantidad),
-             precio = VALUES(precio),
-             total = VALUES(total),
-             fecha = VALUES(fecha),
-             eliminado = VALUES(eliminado)`,
-          [cuentaId, vd.uuid, vd.venta_uuid, vd.producto_uuid || null, vd.producto, vd.cantidad || 0, vd.precio || 0, vd.total || 0, vd.fecha || '', vd.eliminado ? 1 : 0]
-        );
-      } catch (eVD) {
-        console.warn('Sync push venta detalle error:', eVD.message);
+    if (venta_detalles.length > 0) {
+      const vdetCols = await getTableColumns(connection, 'VentaDetalles');
+      for (const vd of venta_detalles) {
+        try {
+          await upsertTenantRow(
+            connection,
+            'VentaDetalles',
+            vdetCols,
+            cuentaId,
+            vd.uuid,
+            {
+              venta_uuid: vd.venta_uuid,
+              producto_uuid: vd.producto_uuid || null,
+              producto: vd.producto || 'Producto',
+              nombre: vd.producto || 'Producto',
+              cantidad: parseFloat(vd.cantidad) || 1,
+              precio: parseFloat(vd.precio) || 0,
+              total: parseFloat(vd.total) || 0,
+              fecha: vd.fecha || '',
+              eliminado: vd.eliminado ? 1 : 0
+            },
+            ['idventadetalle', 'iddetalle']
+          );
+        } catch (eVD) {
+          console.warn('Sync push venta detalle error:', eVD.message);
+        }
+        syncedUuids.venta_detalles.push(vd.uuid);
+        totalProcesados++;
       }
-      syncedUuids.venta_detalles.push(vd.uuid);
-      totalProcesados++;
     }
 
     // 7. Compras
-    for (const c of compras) {
-      const cTotal = Number(c.total) || 0;
-      const cInicial = Number(c.inicial !== undefined ? c.inicial : c.total) || 0;
-      const cFecha = c.fecha || new Date().toISOString().split('T')[0];
-      const cProv = c.proveedor || 'Proveedor Directo';
+    if (compras.length > 0) {
+      const compraCols = await getTableColumns(connection, 'Compras');
+      for (const c of compras) {
+        const cTotal = Number(c.total) || 0;
+        const cInicial = Number(c.inicial !== undefined ? c.inicial : c.total) || 0;
+        const cFecha = c.fecha || new Date().toISOString().split('T')[0];
+        const cProv = c.proveedor || 'Proveedor Directo';
 
-      try {
-        await connection.query(
-          `INSERT INTO Compras (cuenta_id, uuid, Proveedor, proveedor_uuid, Fecha, Total, Inicial, Eliminado)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             Proveedor = VALUES(Proveedor),
-             proveedor_uuid = VALUES(proveedor_uuid),
-             Fecha = VALUES(Fecha),
-             Total = VALUES(Total),
-             Inicial = VALUES(Inicial),
-             Eliminado = VALUES(Eliminado)`,
-          [cuentaId, c.uuid, cProv, c.proveedor_uuid || null, cFecha, cTotal, cInicial, c.eliminado ? 1 : 0]
-        );
-      } catch (eC1) {
         try {
-          await connection.query(
-            `INSERT INTO Compras (cuenta_id, uuid, proveedor, proveedor_uuid, fecha, total, inicial, eliminado)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-               proveedor = VALUES(proveedor),
-               proveedor_uuid = VALUES(proveedor_uuid),
-               fecha = VALUES(fecha),
-               total = VALUES(total),
-               inicial = VALUES(inicial),
-               eliminado = VALUES(eliminado)`,
-            [cuentaId, c.uuid, cProv, c.proveedor_uuid || null, cFecha, cTotal, cInicial, c.eliminado ? 1 : 0]
+          await upsertTenantRow(
+            connection,
+            'Compras',
+            compraCols,
+            cuentaId,
+            c.uuid,
+            {
+              proveedor: cProv,
+              proveedor_uuid: c.proveedor_uuid || null,
+              fecha: cFecha,
+              total: cTotal,
+              inicial: cInicial,
+              eliminado: c.eliminado ? 1 : 0
+            },
+            ['idcompra']
           );
-        } catch (eC2) {
-          console.warn('Sync push compra error:', eC2.message);
+        } catch (eC) {
+          console.warn('Sync push compra error:', eC.message);
         }
+        syncedUuids.compras.push(c.uuid);
+        totalProcesados++;
       }
-      syncedUuids.compras.push(c.uuid);
-      totalProcesados++;
     }
 
     // 8. Compra Detalles
-    for (const cd of compra_detalles) {
-      try {
-        await connection.query(
-          `INSERT INTO CompraDetalles (cuenta_id, uuid, compra_uuid, producto_uuid, producto, cantidad, precio, total, fecha, eliminado)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             compra_uuid = VALUES(compra_uuid),
-             producto_uuid = VALUES(producto_uuid),
-             producto = VALUES(producto),
-             cantidad = VALUES(cantidad),
-             precio = VALUES(precio),
-             total = VALUES(total),
-             fecha = VALUES(fecha),
-             eliminado = VALUES(eliminado)`,
-          [cuentaId, cd.uuid, cd.compra_uuid, cd.producto_uuid || null, cd.producto, cd.cantidad || 0, cd.precio || 0, cd.total || 0, cd.fecha || '', cd.eliminado ? 1 : 0]
-        );
-      } catch (eCD) {
-        console.warn('Sync push compra detalle error:', eCD.message);
+    if (compra_detalles.length > 0) {
+      const cdetCols = await getTableColumns(connection, 'CompraDetalles');
+      for (const cd of compra_detalles) {
+        try {
+          await upsertTenantRow(
+            connection,
+            'CompraDetalles',
+            cdetCols,
+            cuentaId,
+            cd.uuid,
+            {
+              compra_uuid: cd.compra_uuid,
+              producto_uuid: cd.producto_uuid || null,
+              producto: cd.producto || 'Producto',
+              nombre: cd.producto || 'Producto',
+              cantidad: parseFloat(cd.cantidad) || 1,
+              precio: parseFloat(cd.precio) || 0,
+              costo: parseFloat(cd.precio) || 0,
+              total: parseFloat(cd.total) || 0,
+              fecha: cd.fecha || '',
+              eliminado: cd.eliminado ? 1 : 0
+            },
+            ['idcompradetalle', 'iddetalle']
+          );
+        } catch (eCD) {
+          console.warn('Sync push compra detalle error:', eCD.message);
+        }
+        syncedUuids.compra_detalles.push(cd.uuid);
+        totalProcesados++;
       }
-      syncedUuids.compra_detalles.push(cd.uuid);
-      totalProcesados++;
     }
 
     // 9. Abonos Clientes
-    for (const a of abonos_clientes) {
-      try {
-        await connection.query(
-          `INSERT INTO AbonosClientes (cuenta_id, uuid, cliente, cliente_uuid, fecha, monto, eliminado)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             cliente = VALUES(cliente),
-             cliente_uuid = VALUES(cliente_uuid),
-             fecha = VALUES(fecha),
-             monto = VALUES(monto),
-             eliminado = VALUES(eliminado)`,
-          [cuentaId, a.uuid, a.cliente || '', a.cliente_uuid || null, a.fecha || '', a.monto || 0, a.eliminado ? 1 : 0]
-        );
-      } catch (eA) {
-        console.warn('Sync push abono error:', eA.message);
+    if (abonos_clientes.length > 0) {
+      const abonoCols = await getTableColumns(connection, 'AbonosClientes');
+      for (const a of abonos_clientes) {
+        try {
+          await upsertTenantRow(
+            connection,
+            'AbonosClientes',
+            abonoCols,
+            cuentaId,
+            a.uuid,
+            {
+              cliente: a.cliente || '',
+              cliente_uuid: a.cliente_uuid || null,
+              fecha: a.fecha || '',
+              monto: parseFloat(a.monto) || 0,
+              eliminado: a.eliminado ? 1 : 0
+            },
+            ['idabono']
+          );
+        } catch (eA) {
+          console.warn('Sync push abono error:', eA.message);
+        }
+        syncedUuids.abonos_clientes.push(a.uuid);
+        totalProcesados++;
       }
-      syncedUuids.abonos_clientes.push(a.uuid);
-      totalProcesados++;
     }
 
     // 10. Pagos Proveedores
-    for (const p of pagos_proveedores) {
-      try {
-        await connection.query(
-          `INSERT INTO PagosAProveedores (cuenta_id, uuid, proveedor, proveedor_uuid, fecha, monto, eliminado)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             proveedor = VALUES(proveedor),
-             proveedor_uuid = VALUES(proveedor_uuid),
-             fecha = VALUES(fecha),
-             monto = VALUES(monto),
-             eliminado = VALUES(eliminado)`,
-          [cuentaId, p.uuid, p.proveedor || '', p.proveedor_uuid || null, p.fecha || '', p.monto || 0, p.eliminado ? 1 : 0]
-        );
-      } catch (eP) {
-        console.warn('Sync push pago proveedor error:', eP.message);
+    if (pagos_proveedores.length > 0) {
+      const pagoCols = await getTableColumns(connection, 'PagosAProveedores');
+      for (const p of pagos_proveedores) {
+        try {
+          await upsertTenantRow(
+            connection,
+            'PagosAProveedores',
+            pagoCols,
+            cuentaId,
+            p.uuid,
+            {
+              proveedor: p.proveedor || '',
+              proveedor_uuid: p.proveedor_uuid || null,
+              fecha: p.fecha || '',
+              monto: parseFloat(p.monto) || 0,
+              eliminado: p.eliminado ? 1 : 0
+            },
+            ['idabono', 'idpago']
+          );
+        } catch (eP) {
+          console.warn('Sync push pago proveedor error:', eP.message);
+        }
+        syncedUuids.pagos_proveedores.push(p.uuid);
+        totalProcesados++;
       }
-      syncedUuids.pagos_proveedores.push(p.uuid);
-      totalProcesados++;
     }
 
     // Registro de log de sincronización
@@ -396,22 +517,25 @@ export async function pushSync(req, res, next) {
 }
 
 export async function pullSync(req, res, next) {
-  const cuentaId = req.user?.id || 1;
-  const userTipo = req.user?.tipo || 'Administrador';
-  const isAdmin = userTipo === 'Administrador' || cuentaId === 1;
-  const adminFlag = isAdmin ? 1 : 0;
-  const since = req.query.since || '1970-01-01 00:00:00';
+  const cuentaId = getAuthCuentaId(req);
+  if (!cuentaId) {
+    return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+  }
+
+  const sinceSql = parseSinceParam(req.query.since);
   const serverTime = new Date().toISOString();
 
   try {
-    // 1. Categorías (filtradas por cuenta o accesibles si es admin)
+    // 1. Categorías (aislamiento estricto por cuenta_id = ?)
     let categorias = [];
     try {
-      const [resCat] = await pool.query(
-        'SELECT * FROM Categorias WHERE (cuenta_id = ? OR cuenta_id IS NULL OR cuenta_id = 1 OR ? = 1) AND (eliminado = 0 OR eliminado IS NULL)',
-        [cuentaId, adminFlag]
+      const resCat = await selectTenantRows(
+        'Categorias',
+        cuentaId,
+        sinceSql,
+        '(eliminado = 0 OR eliminado IS NULL)'
       );
-      categorias = resCat.map(c => ({
+      categorias = resCat.map((c) => ({
         id: c.id || c.IDCategoria || c.ID,
         uuid: c.uuid || `CAT-${c.id || c.IDCategoria}`,
         nombre: c.nombre || c.Nombre || '',
@@ -422,64 +546,56 @@ export async function pullSync(req, res, next) {
       console.warn('Sync categorias pull warning:', eCat.message);
     }
 
-    // 2. Clientes (filtrados por cuenta o accesibles si es admin)
+    // 2. Clientes (aislamiento estricto por cuenta_id = ?)
     let clientes = [];
     try {
-      const [resCli] = await pool.query('SELECT * FROM Clientes ORDER BY 1 DESC');
-      clientes = resCli
-        .filter(r => {
-          const rowCuentaId = r.cuenta_id ?? r.IDCuenta ?? r.id_cuenta;
-          return isAdmin || (rowCuentaId == cuentaId) || (rowCuentaId == null || rowCuentaId == 0 || rowCuentaId == 1);
-        })
-        .map(c => ({
-          id: c.IDCliente || c.id || c.ID,
-          uuid: c.uuid || `CLI-${c.IDCliente || c.id}`,
-          nombre: c.Nombre || c.nombre || '',
-          responsable: c.Responsable || c.responsable || '',
-          direccion: c.Direccion || c.direccion || '',
-          telefono: c.Telefono || c.telefono || '',
-          zona: c.Zona || c.zona || 'Principal',
-          fecha_creacion: c.fecha_creacion || c.FechaCreacion || c.Fecha || '',
-          eliminado: (c.Eliminado == 1 || c.eliminado == 1) ? 1 : 0,
-          updated_at: c.updated_at || c.fecha_creacion || serverTime
-        }));
+      const resCli = await selectTenantRows('Clientes', cuentaId, sinceSql, '', 'ORDER BY 1 DESC');
+      clientes = resCli.map((c) => ({
+        id: c.IDCliente || c.id || c.ID,
+        uuid: c.uuid || `CLI-${c.IDCliente || c.id}`,
+        nombre: c.Nombre || c.nombre || '',
+        responsable: c.Responsable || c.responsable || '',
+        direccion: c.Direccion || c.direccion || '',
+        telefono: c.Telefono || c.telefono || '',
+        zona: c.Zona || c.zona || 'Principal',
+        fecha_creacion: c.fecha_creacion || c.FechaCreacion || c.Fecha || '',
+        eliminado: (c.Eliminado == 1 || c.eliminado == 1) ? 1 : 0,
+        updated_at: c.updated_at || c.fecha_creacion || serverTime
+      }));
     } catch (eCli) {
-      console.warn('Sync clientes pull fallback:', eCli.message);
+      console.warn('Sync clientes pull warning:', eCli.message);
     }
 
-    // 3. Proveedores (filtrados por cuenta o accesibles si es admin)
+    // 3. Proveedores (aislamiento estricto por cuenta_id = ?)
     let proveedores = [];
     try {
-      const [resProv] = await pool.query('SELECT * FROM Proveedores ORDER BY 1 DESC');
-      proveedores = resProv
-        .filter(r => {
-          const rowCuentaId = r.cuenta_id ?? r.IDCuenta ?? r.id_cuenta;
-          return isAdmin || (rowCuentaId == cuentaId) || (rowCuentaId == null || rowCuentaId == 0 || rowCuentaId == 1);
-        })
-        .map(p => ({
-          id: p.IDProveedor || p.IDCliente || p.id || p.ID,
-          uuid: p.uuid || `PROV-${p.IDProveedor || p.IDCliente || p.id}`,
-          nombre: p.Nombre || p.nombre || '',
-          responsable: p.Responsable || p.responsable || '',
-          direccion: p.Direccion || p.direccion || '',
-          telefono: p.Telefono || p.telefono || '',
-          zona: p.Zona || p.zona || 'Principal',
-          fecha_creacion: p.fecha_creacion || p.FechaCreacion || p.Fecha_Creacion || p.Fecha || '',
-          eliminado: (p.Eliminado == 1 || p.eliminado == 1) ? 1 : 0,
-          updated_at: p.updated_at || p.fecha_creacion || serverTime
-        }));
+      const resProv = await selectTenantRows('Proveedores', cuentaId, sinceSql, '', 'ORDER BY 1 DESC');
+      proveedores = resProv.map((p) => ({
+        id: p.IDProveedor || p.IDCliente || p.id || p.ID,
+        uuid: p.uuid || `PROV-${p.IDProveedor || p.IDCliente || p.id}`,
+        nombre: p.Nombre || p.nombre || '',
+        responsable: p.Responsable || p.responsable || '',
+        direccion: p.Direccion || p.direccion || '',
+        telefono: p.Telefono || p.telefono || '',
+        zona: p.Zona || p.zona || 'Principal',
+        fecha_creacion: p.fecha_creacion || p.FechaCreacion || p.Fecha_Creacion || p.Fecha || '',
+        eliminado: (p.Eliminado == 1 || p.eliminado == 1) ? 1 : 0,
+        updated_at: p.updated_at || p.fecha_creacion || serverTime
+      }));
     } catch (eProv) {
-      console.warn('Sync proveedores pull fallback:', eProv.message);
+      console.warn('Sync proveedores pull warning:', eProv.message);
     }
 
-    // 4. Productos (filtrados por cuenta o accesibles si es admin)
+    // 4. Productos (aislamiento estricto por cuenta_id = ?)
     let productos = [];
     try {
-      const [resProd] = await pool.query(
-        'SELECT * FROM Productos WHERE (cuenta_id = ? OR cuenta_id IS NULL OR cuenta_id = 1 OR ? = 1) AND (eliminado = 0 OR eliminado IS NULL)',
-        [cuentaId, adminFlag]
+      const resProd = await selectTenantRows(
+        'Productos',
+        cuentaId,
+        sinceSql,
+        '(eliminado = 0 OR eliminado IS NULL)'
       );
-      productos = resProd.map(p => ({
+      productos = resProd.map((p) => ({
         uuid: p.uuid || `PROD-${p.id || p.IDProducto || p.ID}`,
         nombre: p.nombre || p.Nombre || '',
         descripcion: p.descripcion || p.Descripcion || '',
@@ -505,14 +621,11 @@ export async function pullSync(req, res, next) {
       console.warn('Sync productos pull warning:', eProd.message);
     }
 
-    // 5. Ventas (filtradas por cuenta o accesibles si es admin)
+    // 5. Ventas (aislamiento estricto por cuenta_id = ?)
     let ventas = [];
     try {
-      const [resV] = await pool.query(
-        'SELECT * FROM Ventas WHERE (cuenta_id = ? OR cuenta_id IS NULL OR cuenta_id = 1 OR ? = 1)',
-        [cuentaId, adminFlag]
-      );
-      ventas = resV.map(v => ({
+      const resV = await selectTenantRows('Ventas', cuentaId, sinceSql);
+      ventas = resV.map((v) => ({
         uuid: v.uuid || `VNT-${v.id || v.IDVenta || v.ID}`,
         cliente: v.cliente || v.Cliente || '',
         cliente_uuid: v.cliente_uuid || null,
@@ -526,14 +639,11 @@ export async function pullSync(req, res, next) {
       console.warn('Sync ventas pull warning:', eV.message);
     }
 
-    // 6. Venta Detalles
+    // 6. Venta Detalles (aislamiento estricto por cuenta_id = ?)
     let venta_detalles = [];
     try {
-      const [resVD] = await pool.query(
-        'SELECT * FROM VentaDetalles WHERE (cuenta_id = ? OR cuenta_id IS NULL OR cuenta_id = 1 OR ? = 1)',
-        [cuentaId, adminFlag]
-      );
-      venta_detalles = resVD.map(vd => ({
+      const resVD = await selectTenantRows('VentaDetalles', cuentaId, sinceSql);
+      venta_detalles = resVD.map((vd) => ({
         uuid: vd.uuid || `VD-${vd.id || vd.ID}`,
         venta_uuid: vd.venta_uuid || null,
         producto_uuid: vd.producto_uuid || null,
@@ -549,14 +659,11 @@ export async function pullSync(req, res, next) {
       console.warn('Sync venta_detalles pull warning:', eVD.message);
     }
 
-    // 7. Compras
+    // 7. Compras (aislamiento estricto por cuenta_id = ?)
     let compras = [];
     try {
-      const [resC] = await pool.query(
-        'SELECT * FROM Compras WHERE (cuenta_id = ? OR cuenta_id IS NULL OR cuenta_id = 1 OR ? = 1) ORDER BY 1 DESC',
-        [cuentaId, adminFlag]
-      );
-      compras = resC.map(c => {
+      const resC = await selectTenantRows('Compras', cuentaId, sinceSql, '', 'ORDER BY 1 DESC');
+      compras = resC.map((c) => {
         const totalNum = Number(c.Total ?? c.total ?? c.monto ?? c.Monto ?? 0);
         const inicialNum = Number(c.Inicial ?? c.inicial ?? totalNum);
         return {
@@ -575,38 +682,59 @@ export async function pullSync(req, res, next) {
       console.warn('Sync compras pull warning:', eC.message);
     }
 
-    // 8. Compra Detalles
+    // 8. Compra Detalles (aislamiento estricto por cuenta_id = ?)
     let compra_detalles = [];
     try {
-      const [resCD] = await pool.query(
-        'SELECT * FROM CompraDetalles WHERE (cuenta_id = ? OR cuenta_id IS NULL OR cuenta_id = 1 OR ? = 1)',
-        [cuentaId, adminFlag]
-      );
-      compra_detalles = resCD;
+      const resCD = await selectTenantRows('CompraDetalles', cuentaId, sinceSql);
+      compra_detalles = resCD.map((cd) => ({
+        id: cd.IDCompraDetalle || cd.id || cd.ID,
+        uuid: cd.uuid || `CD-${cd.IDCompraDetalle || cd.id || cd.ID}`,
+        compra_uuid: cd.compra_uuid || null,
+        producto_uuid: cd.producto_uuid || null,
+        producto: cd.Producto || cd.producto || '',
+        cantidad: Number(cd.Cantidad ?? cd.cantidad ?? 0),
+        precio: Number(cd.Precio ?? cd.precio ?? cd.Costo ?? cd.costo ?? 0),
+        total: Number(cd.Total ?? cd.total ?? 0),
+        fecha: cd.Fecha || cd.fecha || '',
+        eliminado: (cd.Eliminado == 1 || cd.eliminado == 1) ? 1 : 0,
+        updated_at: cd.updated_at || serverTime
+      }));
     } catch (eCD) {
       console.warn('Sync compra_detalles pull warning:', eCD.message);
     }
 
-    // 9. Abonos Clientes
+    // 9. Abonos Clientes (aislamiento estricto por cuenta_id = ?)
     let abonos_clientes = [];
     try {
-      const [resAC] = await pool.query(
-        'SELECT * FROM AbonosClientes WHERE (cuenta_id = ? OR cuenta_id IS NULL OR cuenta_id = 1 OR ? = 1)',
-        [cuentaId, adminFlag]
-      );
-      abonos_clientes = resAC;
+      const resAC = await selectTenantRows('AbonosClientes', cuentaId, sinceSql);
+      abonos_clientes = resAC.map((ac) => ({
+        id: ac.IDAbono || ac.id || ac.ID,
+        uuid: ac.uuid || `ABO-${ac.IDAbono || ac.id || ac.ID}`,
+        cliente: ac.Cliente || ac.cliente || '',
+        cliente_uuid: ac.cliente_uuid || null,
+        fecha: ac.Fecha || ac.fecha || '',
+        monto: Number(ac.Monto ?? ac.monto ?? 0),
+        eliminado: (ac.Eliminado == 1 || ac.eliminado == 1) ? 1 : 0,
+        updated_at: ac.updated_at || serverTime
+      }));
     } catch (eAC) {
       console.warn('Sync abonos_clientes pull warning:', eAC.message);
     }
 
-    // 10. Pagos Proveedores
+    // 10. Pagos Proveedores (aislamiento estricto por cuenta_id = ?)
     let pagos_proveedores = [];
     try {
-      const [resPP] = await pool.query(
-        'SELECT * FROM PagosAProveedores WHERE (cuenta_id = ? OR cuenta_id IS NULL OR cuenta_id = 1 OR ? = 1)',
-        [cuentaId, adminFlag]
-      );
-      pagos_proveedores = resPP;
+      const resPP = await selectTenantRows('PagosAProveedores', cuentaId, sinceSql);
+      pagos_proveedores = resPP.map((pp) => ({
+        id: pp.IDAbono || pp.IDPago || pp.id || pp.ID,
+        uuid: pp.uuid || `PAG-${pp.IDAbono || pp.IDPago || pp.id || pp.ID}`,
+        proveedor: pp.Proveedor || pp.proveedor || '',
+        proveedor_uuid: pp.proveedor_uuid || null,
+        fecha: pp.Fecha || pp.fecha || '',
+        monto: Number(pp.Monto ?? pp.monto ?? 0),
+        eliminado: (pp.Eliminado == 1 || pp.eliminado == 1) ? 1 : 0,
+        updated_at: pp.updated_at || serverTime
+      }));
     } catch (ePP) {
       console.warn('Sync pagos_proveedores pull warning:', ePP.message);
     }
@@ -648,13 +776,16 @@ export async function pullSync(req, res, next) {
 
 export async function getSyncStatus(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = getAuthCuentaId(req);
+    if (!cuentaId) {
+      return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+    }
 
     let total_productos = 0;
     try {
       const [[resProd]] = await pool.query(
-        'SELECT COUNT(*) as total FROM Productos WHERE (cuenta_id = ? OR (cuenta_id IS NULL AND ? = 1)) AND (eliminado = 0 OR eliminado IS NULL)',
-        [cuentaId, cuentaId]
+        'SELECT COUNT(*) as total FROM Productos WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL)',
+        [cuentaId]
       );
       total_productos = resProd?.total || 0;
     } catch (e) {}
@@ -662,8 +793,8 @@ export async function getSyncStatus(req, res, next) {
     let total_clientes = 0;
     try {
       const [[resCli]] = await pool.query(
-        'SELECT COUNT(*) as total FROM Clientes WHERE (cuenta_id = ? OR (cuenta_id IS NULL AND ? = 1)) AND (Eliminado = 0 OR eliminado = 0 OR Eliminado IS NULL)',
-        [cuentaId, cuentaId]
+        'SELECT COUNT(*) as total FROM Clientes WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL)',
+        [cuentaId]
       );
       total_clientes = resCli?.total || 0;
     } catch (e) {}
@@ -671,8 +802,8 @@ export async function getSyncStatus(req, res, next) {
     let total_ventas = 0;
     try {
       const [[resV]] = await pool.query(
-        'SELECT COUNT(*) as total FROM Ventas WHERE (cuenta_id = ? OR (cuenta_id IS NULL AND ? = 1)) AND (eliminado = 0 OR eliminado IS NULL)',
-        [cuentaId, cuentaId]
+        'SELECT COUNT(*) as total FROM Ventas WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL)',
+        [cuentaId]
       );
       total_ventas = resV?.total || 0;
     } catch (e) {}

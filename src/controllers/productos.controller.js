@@ -56,26 +56,24 @@ function mapProductoRow(r, cuentaId) {
 
 export async function getProductos(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { search = '', categoria = '' } = req.query;
     const { tableName } = await getProductosColumns();
 
     let allRows = [];
     try {
-      const [rows] = await pool.query(`SELECT * FROM \`${tableName}\` ORDER BY 1 DESC LIMIT 400`);
+      const [rows] = await pool.query(
+        `SELECT * FROM \`${tableName}\` WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) ORDER BY 1 DESC LIMIT 500`,
+        [cuentaId]
+      );
       allRows = rows;
     } catch (err) {
       console.error('Error al consultar productos:', err);
       return res.json({ success: true, data: [], total: 0 });
     }
 
-    // Filtrar por cuenta_id y no eliminados
-    let filtered = allRows.filter(r => {
-      const rowCuentaId = r.cuenta_id ?? r.IDCuenta ?? r.id_cuenta;
-      const belongs = (rowCuentaId == cuentaId) || (cuentaId == 1 && (rowCuentaId == null || rowCuentaId == 0 || rowCuentaId == 1));
-      const notDeleted = (r.eliminado != 1 && r.Eliminado != 1);
-      return belongs && notDeleted;
-    });
+    let filtered = allRows.filter(r => (r.eliminado != 1 && r.Eliminado != 1));
 
     if (categoria && categoria !== 'Todas') {
       const targetCat = categoria.toLowerCase();
@@ -110,11 +108,15 @@ export async function getProductos(req, res, next) {
 
 export async function getProductoByUuid(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
     const { tableName } = await getProductosColumns();
 
-    const [rows] = await pool.query(`SELECT * FROM \`${tableName}\` LIMIT 400`);
+    const [rows] = await pool.query(
+      `SELECT * FROM \`${tableName}\` WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) LIMIT 500`,
+      [cuentaId]
+    );
     const found = rows.find(r => {
       const rUuid = String(r.uuid ?? r.UUID ?? '');
       const rId = String(r.id ?? r.IDProducto ?? r.ID ?? '');
@@ -139,7 +141,8 @@ export async function getProductoByUuid(req, res, next) {
 
 export async function createProducto(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const prodUuid = uuidv4();
     const data = req.body;
     const { tableName, columns } = await getProductosColumns();
@@ -222,7 +225,8 @@ export async function createProducto(req, res, next) {
 
 export async function updateProducto(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
     const data = req.body;
     const { tableName, columns } = await getProductosColumns();
@@ -278,45 +282,33 @@ export async function updateProducto(req, res, next) {
     const isNum = /^\d+$/.test(cleanId);
     const numId = isNum ? parseInt(cleanId, 10) : null;
 
-    // Agregar condiciones WHERE seguras y compatibles
+    // Agregar condiciones WHERE seguras y compatibles (sin comparar UUID string contra columna INT)
     const whereConditions = [];
     if (columns.some(c => c.toLowerCase() === 'uuid')) {
       whereConditions.push('`uuid` = ?');
       setVals.push(uuid);
     }
     const colId = columns.find(c => c.toLowerCase() === 'id');
-    if (colId) {
-      if (numId !== null) {
-        whereConditions.push(`\`${colId}\` = ?`);
-        setVals.push(numId);
-      } else {
-        whereConditions.push(`\`${colId}\` = ?`);
-        setVals.push(uuid);
-      }
+    if (colId && numId !== null) {
+      whereConditions.push(`\`${colId}\` = ?`);
+      setVals.push(numId);
     }
     const colIdProd = columns.find(c => c.toLowerCase() === 'idproducto');
-    if (colIdProd) {
-      if (numId !== null) {
-        whereConditions.push(`\`${colIdProd}\` = ?`);
-        setVals.push(numId);
-      } else {
-        whereConditions.push(`\`${colIdProd}\` = ?`);
-        setVals.push(uuid);
-      }
+    if (colIdProd && numId !== null) {
+      whereConditions.push(`\`${colIdProd}\` = ?`);
+      setVals.push(numId);
     }
     const colNombre = columns.find(c => c.toLowerCase() === 'nombre' || c.toLowerCase() === 'name');
-    if (colNombre && data.nombre) {
+    if (colNombre && data.nombre && whereConditions.length === 0) {
       whereConditions.push(`LOWER(\`${colNombre}\`) = LOWER(?)`);
       setVals.push(String(data.nombre).trim());
     }
 
-    let whereClause = whereConditions.length > 0 ? `(${whereConditions.join(' OR ')})` : '`id` = ?';
+    let whereClause = whereConditions.length > 0 ? `(${whereConditions.join(' OR ')})` : '`uuid` = ?';
     if (whereConditions.length === 0) setVals.push(uuid);
 
-    if (columns.some(c => c.toLowerCase() === 'cuenta_id')) {
-      whereClause += ' AND (`cuenta_id` = ? OR `cuenta_id` IS NULL OR ? = 1)';
-      setVals.push(cuentaId, cuentaId);
-    }
+    whereClause += ' AND `cuenta_id` = ?';
+    setVals.push(cuentaId);
 
     const sql = `UPDATE \`${tableName}\` SET ${setClauses.join(', ')} WHERE ${whereClause}`;
     await pool.query(sql, setVals);
@@ -332,7 +324,8 @@ export async function updateProducto(req, res, next) {
 
 export async function deleteProducto(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
     const { tableName, columns } = await getProductosColumns();
 
@@ -340,21 +333,21 @@ export async function deleteProducto(req, res, next) {
     const hasUuid = columns.some(c => c.toLowerCase() === 'uuid');
     const hasId = columns.some(c => c.toLowerCase() === 'id');
     const hasIDProducto = columns.some(c => c.toLowerCase() === 'idproducto');
-    const hasCuentaId = columns.some(c => c.toLowerCase() === 'cuenta_id');
+
+    const cleanId = String(uuid).replace(/^PROD-/i, '').trim();
+    const isNum = /^\d+$/.test(cleanId);
+    const numId = isNum ? parseInt(cleanId, 10) : null;
 
     const idCols = [];
     const vals = [];
 
     if (hasUuid) { idCols.push('`uuid` = ?'); vals.push(uuid); }
-    if (hasId) { idCols.push('`id` = ?'); vals.push(uuid); }
-    if (hasIDProducto) { idCols.push('`IDProducto` = ?'); vals.push(uuid); }
-    if (idCols.length === 0) { idCols.push('`id` = ?'); vals.push(uuid); }
+    if (hasId && numId !== null) { idCols.push('`id` = ?'); vals.push(numId); }
+    if (hasIDProducto && numId !== null) { idCols.push('`IDProducto` = ?'); vals.push(numId); }
+    if (idCols.length === 0) { idCols.push('`uuid` = ?'); vals.push(uuid); }
 
-    let whereClause = `(${idCols.join(' OR ')})`;
-    if (hasCuentaId) {
-      whereClause += ' AND (`cuenta_id` = ? OR `cuenta_id` IS NULL)';
-      vals.push(cuentaId);
-    }
+    const whereClause = `(${idCols.join(' OR ')}) AND \`cuenta_id\` = ?`;
+    vals.push(cuentaId);
 
     if (hasEliminado) {
       const colElim = columns.find(c => c.toLowerCase() === 'eliminado') || 'eliminado';

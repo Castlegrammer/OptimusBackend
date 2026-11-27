@@ -93,6 +93,182 @@ export async function initDatabaseTables() {
   await ensureCol('Compras', 'Inicial', 'DECIMAL(12,2) DEFAULT 0.00');
   await ensureCol('Compras', 'eliminado', 'TINYINT(1) DEFAULT 0');
   await ensureCol('Compras', 'Eliminado', 'TINYINT(1) DEFAULT 0');
+  await ensureCol('Compras', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+
+  // 5. Asegurar columnas de Productos (para sincronización PUSH/PULL y CRUD Web)
+  await ensureCol('Productos', 'cuenta_id', 'INT DEFAULT 1');
+  await ensureCol('Productos', 'uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('Productos', 'nombre', 'VARCHAR(200) DEFAULT NULL');
+  await ensureCol('Productos', 'descripcion', 'TEXT DEFAULT NULL');
+  await ensureCol('Productos', 'categoria', 'VARCHAR(100) DEFAULT NULL');
+  await ensureCol('Productos', 'categoria_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('Productos', 'proveedor', 'VARCHAR(150) DEFAULT NULL');
+  await ensureCol('Productos', 'proveedor_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('Productos', 'marca', 'VARCHAR(100) DEFAULT NULL');
+  await ensureCol('Productos', 'tamano', 'VARCHAR(50) DEFAULT NULL');
+  await ensureCol('Productos', 'color', 'VARCHAR(50) DEFAULT NULL');
+  await ensureCol('Productos', 'cantidad', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Productos', 'costo', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Productos', 'precio', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Productos', 'unidad', 'VARCHAR(50) DEFAULT "Unidad"');
+  await ensureCol('Productos', 'maximo', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Productos', 'minimo', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Productos', 'fecha_vencimiento', 'VARCHAR(50) DEFAULT NULL');
+  await ensureCol('Productos', 'foto', 'LONGTEXT DEFAULT NULL');
+  await ensureCol('Productos', 'eliminado', 'TINYINT(1) DEFAULT 0');
+  await ensureCol('Productos', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+
+  // 6. Asegurar columnas de Ventas y VentaDetalles
+  await ensureCol('Ventas', 'cuenta_id', 'INT DEFAULT 1');
+  await ensureCol('Ventas', 'uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('Ventas', 'cliente', 'VARCHAR(150) DEFAULT NULL');
+  await ensureCol('Ventas', 'cliente_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('Ventas', 'fecha', 'VARCHAR(50) DEFAULT NULL');
+  await ensureCol('Ventas', 'total', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Ventas', 'total_usd', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Ventas', 'total_bs', 'DECIMAL(14,2) DEFAULT 0.00');
+  await ensureCol('Ventas', 'tasa_bcv', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Ventas', 'inicial', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Ventas', 'concepto', 'TEXT DEFAULT NULL');
+  await ensureCol('Ventas', 'eliminado', 'TINYINT(1) DEFAULT 0');
+  await ensureCol('Ventas', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+
+  await ensureCol('VentaDetalles', 'cuenta_id', 'INT DEFAULT 1');
+  await ensureCol('VentaDetalles', 'uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('VentaDetalles', 'venta_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('VentaDetalles', 'venta_id', 'INT DEFAULT NULL');
+  await ensureCol('VentaDetalles', 'producto_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('VentaDetalles', 'producto_id', 'INT DEFAULT NULL');
+  await ensureCol('VentaDetalles', 'producto', 'VARCHAR(200) DEFAULT NULL');
+  await ensureCol('VentaDetalles', 'cantidad', 'DECIMAL(12,2) DEFAULT 1.00');
+  await ensureCol('VentaDetalles', 'precio', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('VentaDetalles', 'total', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('VentaDetalles', 'fecha', 'VARCHAR(50) DEFAULT NULL');
+  await ensureCol('VentaDetalles', 'eliminado', 'TINYINT(1) DEFAULT 0');
+  await ensureCol('VentaDetalles', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+
+  // 7. Asegurar columnas de CompraDetalles, AbonosClientes y PagosAProveedores
+  await ensureCol('CompraDetalles', 'cuenta_id', 'INT DEFAULT 1');
+  await ensureCol('CompraDetalles', 'uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('CompraDetalles', 'compra_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('CompraDetalles', 'producto_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('CompraDetalles', 'producto', 'VARCHAR(200) DEFAULT NULL');
+  await ensureCol('CompraDetalles', 'cantidad', 'DECIMAL(12,2) DEFAULT 1.00');
+  await ensureCol('CompraDetalles', 'precio', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('CompraDetalles', 'total', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('CompraDetalles', 'fecha', 'VARCHAR(50) DEFAULT NULL');
+  await ensureCol('CompraDetalles', 'eliminado', 'TINYINT(1) DEFAULT 0');
+  await ensureCol('CompraDetalles', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+
+  await ensureCol('AbonosClientes', 'cuenta_id', 'INT NOT NULL DEFAULT 1');
+  await ensureCol('AbonosClientes', 'uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('AbonosClientes', 'cliente', 'VARCHAR(150) DEFAULT NULL');
+  await ensureCol('AbonosClientes', 'cliente_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('AbonosClientes', 'fecha', 'VARCHAR(50) DEFAULT NULL');
+  await ensureCol('AbonosClientes', 'monto', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('AbonosClientes', 'eliminado', 'TINYINT(1) DEFAULT 0');
+  await ensureCol('AbonosClientes', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+
+  await ensureCol('PagosAProveedores', 'cuenta_id', 'INT NOT NULL DEFAULT 1');
+  await ensureCol('PagosAProveedores', 'uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('PagosAProveedores', 'proveedor', 'VARCHAR(150) DEFAULT NULL');
+  await ensureCol('PagosAProveedores', 'proveedor_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('PagosAProveedores', 'fecha', 'VARCHAR(50) DEFAULT NULL');
+  await ensureCol('PagosAProveedores', 'monto', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('PagosAProveedores', 'eliminado', 'TINYINT(1) DEFAULT 0');
+  await ensureCol('PagosAProveedores', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+
+  // 8. Endurecimiento multi-tenant en todas las tablas de negocio:
+  //    backfill de cuenta_id NULL/0 -> 1, NOT NULL, índices y UNIQUE(cuenta_id, uuid)
+  const tenantTables = [
+    'Categorias',
+    'Clientes',
+    'Proveedores',
+    'Productos',
+    'Ventas',
+    'VentaDetalles',
+    'Compras',
+    'CompraDetalles',
+    'AbonosClientes',
+    'PagosAProveedores'
+  ];
+
+  for (const tbl of tenantTables) {
+    try {
+      // Asignar registros históricos sin cuenta_id al usuario principal (id = 1)
+      await pool.query(`UPDATE \`${tbl}\` SET \`cuenta_id\` = 1 WHERE \`cuenta_id\` IS NULL OR \`cuenta_id\` = 0`);
+      await pool.query(`ALTER TABLE \`${tbl}\` MODIFY COLUMN \`cuenta_id\` INT NOT NULL DEFAULT 1`);
+      await pool.query(`UPDATE \`${tbl}\` SET \`uuid\` = UUID() WHERE \`uuid\` IS NULL OR \`uuid\` = ''`);
+      await pool.query(`UPDATE \`${tbl}\` SET \`updated_at\` = CURRENT_TIMESTAMP WHERE \`updated_at\` IS NULL`);
+
+      // Eliminar cualquier índice UNIQUE(uuid) global de una sola columna para evitar colisiones entre usuarios
+      const [singleUuidIdxs] = await pool.query(
+        `SELECT s1.INDEX_NAME
+         FROM information_schema.STATISTICS s1
+         WHERE s1.TABLE_SCHEMA = DATABASE()
+           AND s1.TABLE_NAME = ?
+           AND s1.NON_UNIQUE = 0
+           AND s1.INDEX_NAME <> 'PRIMARY'
+           AND s1.COLUMN_NAME = 'uuid'
+           AND (
+             SELECT COUNT(*)
+             FROM information_schema.STATISTICS s2
+             WHERE s2.TABLE_SCHEMA = DATABASE()
+               AND s2.TABLE_NAME = ?
+               AND s2.INDEX_NAME = s1.INDEX_NAME
+           ) = 1`,
+        [tbl, tbl]
+      );
+      for (const idx of singleUuidIdxs) {
+        try {
+          await pool.query(`ALTER TABLE \`${tbl}\` DROP INDEX \`${idx.INDEX_NAME}\``);
+          reports.push(`${tbl}: dropped global unique index ${idx.INDEX_NAME}`);
+        } catch (eDrop) {}
+      }
+
+      // Índice por cuenta_id
+      const idxCuentaName = `idx_${tbl.toLowerCase()}_cuenta`;
+      const [hasIdxCuenta] = await pool.query(
+        `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+        [tbl, idxCuentaName]
+      );
+      if (hasIdxCuenta.length === 0) {
+        try {
+          await pool.query(`ALTER TABLE \`${tbl}\` ADD INDEX \`${idxCuentaName}\` (\`cuenta_id\`)`);
+        } catch (eIdx1) {}
+      }
+
+      // Índice compuesto (cuenta_id, updated_at)
+      const idxUpdatedName = `idx_${tbl.toLowerCase()}_cuenta_updated`;
+      const [hasIdxUpdated] = await pool.query(
+        `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+        [tbl, idxUpdatedName]
+      );
+      if (hasIdxUpdated.length === 0) {
+        try {
+          await pool.query(`ALTER TABLE \`${tbl}\` ADD INDEX \`${idxUpdatedName}\` (\`cuenta_id\`, \`updated_at\`)`);
+        } catch (eIdx2) {}
+      }
+
+      // Índice único compuesto UNIQUE(cuenta_id, uuid)
+      const uqName = `uq_${tbl.toLowerCase()}_cuenta_uuid`;
+      const [hasUq] = await pool.query(
+        `SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+        [tbl, uqName]
+      );
+      if (hasUq.length === 0) {
+        try {
+          await pool.query(`ALTER TABLE \`${tbl}\` ADD UNIQUE KEY \`${uqName}\` (\`cuenta_id\`, \`uuid\`)`);
+        } catch (eUq) {
+          reports.push(`${tbl}: uq_cuenta_uuid skipped (${eUq.message})`);
+        }
+      }
+
+      reports.push(`${tbl}: aislamiento multi-tenant verificado`);
+    } catch (eTbl) {
+      reports.push(`${tbl} tenant err: ${eTbl.message}`);
+    }
+  }
 
   // 5. Asegurar tabla Cuenta
   try {

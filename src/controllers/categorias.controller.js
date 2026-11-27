@@ -3,34 +3,28 @@ import { pool } from '../config/db.js';
 
 export async function getCategorias(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
 
     let rows = [];
     try {
       // Filtrar estrictamente por la cuenta del usuario autenticado
       const [userCats] = await pool.query(
         `SELECT * FROM Categorias 
-         WHERE (cuenta_id = ? OR (cuenta_id IS NULL AND ? = 1)) 
+         WHERE cuenta_id = ? 
            AND (eliminado = 0 OR eliminado IS NULL) 
          ORDER BY nombre ASC`,
-        [cuentaId, cuentaId]
+        [cuentaId]
       );
       rows = userCats;
     } catch (errQuery) {
       if (errQuery.code === 'ER_BAD_FIELD_ERROR' || String(errQuery.message).includes('cuenta_id')) {
-        try {
-          await pool.query('ALTER TABLE `Categorias` ADD COLUMN `cuenta_id` INT DEFAULT 1');
-          await pool.query('ALTER TABLE `Categorias` ADD COLUMN `eliminado` TINYINT(1) DEFAULT 0');
-          await pool.query('ALTER TABLE `Categorias` ADD COLUMN `uuid` VARCHAR(36) DEFAULT NULL');
-          const [retryCats] = await pool.query(
-            `SELECT * FROM Categorias WHERE (cuenta_id = ? OR cuenta_id IS NULL) AND (eliminado = 0 OR eliminado IS NULL) ORDER BY nombre ASC`,
-            [cuentaId]
-          );
-          rows = retryCats;
-        } catch (e2) {
-          const [fallback] = await pool.query(`SELECT * FROM Categorias ORDER BY nombre ASC`);
-          rows = fallback;
-        }
+        await pool.query('ALTER TABLE `Categorias` ADD COLUMN `cuenta_id` INT NOT NULL DEFAULT 1');
+        const [retryCats] = await pool.query(
+          `SELECT * FROM Categorias WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) ORDER BY nombre ASC`,
+          [cuentaId]
+        );
+        rows = retryCats;
       } else {
         throw errQuery;
       }
@@ -42,7 +36,7 @@ export async function getCategorias(req, res, next) {
       const [counts] = await pool.query(
         `SELECT categoria, COUNT(*) as total 
          FROM Productos 
-         WHERE (cuenta_id = ? OR cuenta_id IS NULL) AND (eliminado = 0 OR eliminado IS NULL) 
+         WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) 
          GROUP BY categoria`,
         [cuentaId]
       );
@@ -71,7 +65,8 @@ export async function getCategorias(req, res, next) {
 
 export async function createCategoria(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { nombre } = req.body;
     if (!nombre || !nombre.trim()) {
       return res.status(400).json({ success: false, message: 'El nombre de la categoría es obligatorio.' });
@@ -125,7 +120,8 @@ export async function createCategoria(req, res, next) {
 
 export async function updateCategoria(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
     const { nombre } = req.body;
 
@@ -135,36 +131,32 @@ export async function updateCategoria(req, res, next) {
 
     const cleanNombre = nombre.trim();
 
-    // 1. Obtener nombre anterior
+    const cleanId = String(uuid).replace(/^CAT-/i, '').trim();
+    const numId = /^\d+$/.test(cleanId) ? parseInt(cleanId, 10) : -1;
+
+    // 1. Obtener nombre anterior (solo del usuario autenticado)
     let oldName = null;
     try {
       const [old] = await pool.query(
-        'SELECT nombre, Nombre FROM Categorias WHERE (uuid = ? OR id = ?) AND (cuenta_id = ? OR cuenta_id IS NULL) LIMIT 1',
-        [uuid, uuid, cuentaId]
+        'SELECT nombre FROM Categorias WHERE (uuid = ? OR id = ?) AND cuenta_id = ? LIMIT 1',
+        [uuid, numId, cuentaId]
       );
       if (old.length > 0) {
         oldName = old[0].nombre || old[0].Nombre;
       }
     } catch (e) {}
 
-    // 2. Actualizar Categoria
-    try {
-      await pool.query(
-        'UPDATE Categorias SET nombre = ?, Nombre = ? WHERE (uuid = ? OR id = ?) AND (cuenta_id = ? OR cuenta_id IS NULL)',
-        [cleanNombre, cleanNombre, uuid, uuid, cuentaId]
-      );
-    } catch (e1) {
-      await pool.query(
-        'UPDATE Categorias SET nombre = ? WHERE (uuid = ? OR id = ?)',
-        [cleanNombre, uuid, uuid]
-      );
-    }
+    // 2. Actualizar Categoria (estrictamente por cuenta_id)
+    await pool.query(
+      'UPDATE Categorias SET nombre = ? WHERE (uuid = ? OR id = ?) AND cuenta_id = ?',
+      [cleanNombre, uuid, numId, cuentaId]
+    );
 
-    // 3. Propagar cambio a Productos si cambió de nombre
+    // 3. Propagar cambio a Productos del mismo usuario si cambió de nombre
     if (oldName && oldName !== cleanNombre) {
       try {
         await pool.query(
-          'UPDATE Productos SET categoria = ? WHERE (categoria = ? OR categoria_uuid = ?) AND (cuenta_id = ? OR cuenta_id IS NULL)',
+          'UPDATE Productos SET categoria = ? WHERE (categoria = ? OR categoria_uuid = ?) AND cuenta_id = ?',
           [cleanNombre, oldName, uuid, cuentaId]
         );
       } catch (eProd) {}
@@ -183,16 +175,19 @@ export async function updateCategoria(req, res, next) {
 
 export async function deleteCategoria(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
+    const cleanId = String(uuid).replace(/^CAT-/i, '').trim();
+    const numId = /^\d+$/.test(cleanId) ? parseInt(cleanId, 10) : -1;
 
     try {
       await pool.query(
-        'UPDATE Categorias SET eliminado = 1 WHERE (uuid = ? OR id = ?) AND (cuenta_id = ? OR cuenta_id IS NULL)',
-        [uuid, uuid, cuentaId]
+        'UPDATE Categorias SET eliminado = 1 WHERE (uuid = ? OR id = ?) AND cuenta_id = ?',
+        [uuid, numId, cuentaId]
       );
     } catch (e) {
-      await pool.query('DELETE FROM Categorias WHERE uuid = ? OR id = ?', [uuid, uuid]);
+      await pool.query('DELETE FROM Categorias WHERE (uuid = ? OR id = ?) AND cuenta_id = ?', [uuid, numId, cuentaId]);
     }
 
     res.json({ success: true, message: 'Categoría eliminada' });

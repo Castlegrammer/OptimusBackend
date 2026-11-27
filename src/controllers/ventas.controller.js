@@ -50,7 +50,8 @@ async function getProductosTableInfo() {
 
 export async function getVentas(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { page = 1, limit = 100 } = req.query;
     const offset = (Number(page) - 1) * Number(limit);
 
@@ -60,8 +61,8 @@ export async function getVentas(req, res, next) {
     let rows = [];
     try {
       const [res1] = await pool.query(
-        `SELECT * FROM \`${ventasInfo.tableName}\` ORDER BY 1 DESC LIMIT ? OFFSET ?`,
-        [Number(limit), offset]
+        `SELECT * FROM \`${ventasInfo.tableName}\` WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) ORDER BY 1 DESC LIMIT ? OFFSET ?`,
+        [cuentaId, Number(limit), offset]
       );
       rows = res1;
     } catch (e1) {
@@ -69,19 +70,14 @@ export async function getVentas(req, res, next) {
       return res.json({ success: true, data: [], page: Number(page), limit: Number(limit) });
     }
 
-    // Filtrar por cuenta_id si la columna existe
-    let filtered = rows.filter(r => {
-      const rowCuentaId = r.cuenta_id ?? r.IDCuenta ?? r.id_cuenta;
-      const belongs = (rowCuentaId == cuentaId) || (cuentaId == 1 && (rowCuentaId == null || rowCuentaId == 0 || rowCuentaId == 1));
-      const notDeleted = (r.eliminado != 1 && r.Eliminado != 1);
-      return belongs && notDeleted;
-    });
+    let filtered = rows.filter(r => (r.eliminado != 1 && r.Eliminado != 1));
 
-    // Consultar todos los detalles de venta disponibles
+    // Consultar detalles de venta SOLO del usuario autenticado
     let allDetalles = [];
     try {
       const [detRows] = await pool.query(
-        `SELECT * FROM \`${detallesInfo.tableName}\` ORDER BY 1 DESC LIMIT 1500`
+        `SELECT * FROM \`${detallesInfo.tableName}\` WHERE cuenta_id = ? ORDER BY 1 DESC LIMIT 1500`,
+        [cuentaId]
       );
       allDetalles = detRows;
     } catch (eDet) {}
@@ -149,14 +145,17 @@ export async function getVentas(req, res, next) {
 
 export async function getVentaById(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
+    const cleanId = String(uuid).replace(/^VNT-/i, '').trim();
+    const numId = /^\d+$/.test(cleanId) ? parseInt(cleanId, 10) : -1;
     const ventasInfo = await getVentasTableInfo();
     const detallesInfo = await getVentaDetallesTableInfo();
 
     const [ventas] = await pool.query(
-      `SELECT * FROM \`${ventasInfo.tableName}\` WHERE (uuid = ? OR id = ? OR IDVenta = ?) LIMIT 1`,
-      [uuid, uuid, uuid]
+      `SELECT * FROM \`${ventasInfo.tableName}\` WHERE (uuid = ? OR IDVenta = ?) AND cuenta_id = ? LIMIT 1`,
+      [uuid, numId, cuentaId]
     );
 
     if (ventas.length === 0) {
@@ -173,8 +172,8 @@ export async function getVentaById(req, res, next) {
     let detalles = [];
     try {
       const [det] = await pool.query(
-        `SELECT * FROM \`${detallesInfo.tableName}\` WHERE venta_uuid = ? OR venta_id = ? OR IDVenta = ?`,
-        [saleUuid, saleId, saleId]
+        `SELECT * FROM \`${detallesInfo.tableName}\` WHERE (venta_uuid = ? OR venta_id = ? OR IDVenta = ?) AND cuenta_id = ?`,
+        [saleUuid, saleId, saleId, cuentaId]
       );
       detalles = det.map(d => ({
         id: d.id ?? d.IDVentaDetalle ?? d.ID,
@@ -207,8 +206,9 @@ export async function getVentaById(req, res, next) {
 }
 
 export async function createVenta(req, res, next) {
+  const cuentaId = Number(req.user?.id);
+  if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
   const connection = await pool.getConnection();
-  const cuentaId = req.user?.id || 1;
   const ventaUuid = uuidv4();
 
   try {
@@ -376,14 +376,14 @@ export async function createVenta(req, res, next) {
             numericId = parseInt(prodUuid, 10);
           }
 
-          // 3.1 Buscar primero la fila exacta del producto en MySQL
+          // 3.1 Buscar primero la fila exacta del producto en MySQL (estrictamente del usuario autenticado)
           let foundRow = null;
 
           if (uuidCol && prodUuid && !String(prodUuid).startsWith('PROD-')) {
             try {
               const [rows] = await connection.query(
-                `SELECT * FROM \`${pTable}\` WHERE \`${uuidCol}\` = ? LIMIT 1`,
-                [prodUuid]
+                `SELECT * FROM \`${pTable}\` WHERE \`${uuidCol}\` = ? AND \`cuenta_id\` = ? LIMIT 1`,
+                [prodUuid, cuentaId]
               );
               if (rows.length > 0) foundRow = rows[0];
             } catch (eFind1) {}
@@ -392,8 +392,8 @@ export async function createVenta(req, res, next) {
           if (!foundRow && numericId && idCol) {
             try {
               const [rows] = await connection.query(
-                `SELECT * FROM \`${pTable}\` WHERE \`${idCol}\` = ? LIMIT 1`,
-                [numericId]
+                `SELECT * FROM \`${pTable}\` WHERE \`${idCol}\` = ? AND \`cuenta_id\` = ? LIMIT 1`,
+                [numericId, cuentaId]
               );
               if (rows.length > 0) foundRow = rows[0];
             } catch (eFind2) {}
@@ -402,25 +402,25 @@ export async function createVenta(req, res, next) {
           if (!foundRow && nameCol && prodName) {
             try {
               const [rows] = await connection.query(
-                `SELECT * FROM \`${pTable}\` WHERE LOWER(\`${nameCol}\`) = LOWER(?) LIMIT 1`,
-                [prodName.trim()]
+                `SELECT * FROM \`${pTable}\` WHERE LOWER(\`${nameCol}\`) = LOWER(?) AND \`cuenta_id\` = ? LIMIT 1`,
+                [prodName.trim(), cuentaId]
               );
               if (rows.length > 0) foundRow = rows[0];
             } catch (eFind3) {}
           }
 
-          // 3.2 Si encontramos la fila exacta por clave primaria, descontar directamente
+          // 3.2 Si encontramos la fila exacta por clave primaria, descontar directamente (con guarda cuenta_id)
           if (foundRow) {
             const rowPkVal = foundRow[idCol];
             const setStatements = activeStockCols.map(c => `\`${c}\` = GREATEST(0, COALESCE(\`${c}\`, 0) - ?)`).join(', ');
             const setParams = activeStockCols.map(() => itemQty);
             await connection.query(
-              `UPDATE \`${pTable}\` SET ${setStatements} WHERE \`${idCol}\` = ?`,
-              [...setParams, rowPkVal]
+              `UPDATE \`${pTable}\` SET ${setStatements} WHERE \`${idCol}\` = ? AND \`cuenta_id\` = ?`,
+              [...setParams, rowPkVal, cuentaId]
             );
             console.log(`[Ventas] Stock descontado (-${itemQty}) para producto ID ${rowPkVal} (${prodName})`);
           } else {
-            // 3.3 Fallback con UPDATE condicional seguro
+            // 3.3 Fallback con UPDATE condicional seguro (siempre aislado por cuenta_id)
             const setStatements = activeStockCols.map(c => `\`${c}\` = GREATEST(0, COALESCE(\`${c}\`, 0) - ?)`).join(', ');
             const setParams = activeStockCols.map(() => itemQty);
             const whereOr = [];
@@ -441,8 +441,8 @@ export async function createVenta(req, res, next) {
 
             if (whereOr.length > 0) {
               await connection.query(
-                `UPDATE \`${pTable}\` SET ${setStatements} WHERE (${whereOr.join(' OR ')})`,
-                [...setParams, ...whereParams]
+                `UPDATE \`${pTable}\` SET ${setStatements} WHERE (${whereOr.join(' OR ')}) AND \`cuenta_id\` = ?`,
+                [...setParams, ...whereParams, cuentaId]
               );
               console.log(`[Ventas] Stock descontado por fallback para producto: ${prodName}`);
             }

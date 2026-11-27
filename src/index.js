@@ -96,12 +96,16 @@ app.post('/api/v1/health/setup-db', async (req, res) => {
     const reports = await initDatabaseTables();
     const [colsP] = await pool.query('DESCRIBE `Proveedores`');
     const [colsC] = await pool.query('DESCRIBE `Clientes`');
+    const [colsProd] = await pool.query('DESCRIBE `Productos`');
+    const [colsVD] = await pool.query('DESCRIBE `VentaDetalles`');
     res.json({
       success: true,
       message: 'Estructura verificada',
       reports,
       proveedores_columns: colsP.map(c => c.Field),
-      clientes_columns: colsC.map(c => c.Field)
+      clientes_columns: colsC.map(c => c.Field),
+      productos_columns: colsProd.map(c => c.Field),
+      ventadetalles_columns: colsVD.map(c => c.Field)
     });
   } catch (err) {
     res.status(500).json({

@@ -3,26 +3,24 @@ import { pool } from '../config/db.js';
 
 export async function getClientes(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { search = '' } = req.query;
 
     let rows = [];
     try {
-      // Usar ORDER BY 1 DESC (la columna primaria es IDCliente)
-      const [all] = await pool.query(`SELECT * FROM Clientes ORDER BY 1 DESC LIMIT 200`);
+      // Filtrar estrictamente por cuenta_id en SQL
+      const [all] = await pool.query(
+        `SELECT * FROM Clientes WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) ORDER BY 1 DESC LIMIT 500`,
+        [cuentaId]
+      );
       rows = all;
     } catch (err) {
       console.error('Error SELECT * FROM Clientes:', err.message);
       return res.json({ success: true, data: [] });
     }
 
-    // Filtrar por cuenta_id del usuario y que no estén eliminados
-    let filtered = rows.filter(r => {
-      const rowCuentaId = r.cuenta_id ?? r.IDCuenta ?? r.id_cuenta;
-      const belongsToUser = (rowCuentaId == cuentaId) || (cuentaId == 1 && (rowCuentaId == null || rowCuentaId == 0 || rowCuentaId == 1));
-      const notDeleted = (r.Eliminado != 1 && r.eliminado != 1);
-      return belongsToUser && notDeleted;
-    });
+    let filtered = rows.filter(r => (r.Eliminado != 1 && r.eliminado != 1));
 
     if (search) {
       const term = search.toLowerCase();
@@ -58,7 +56,8 @@ export async function getClientes(req, res, next) {
 
 export async function createCliente(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const cliUuid = uuidv4();
     const data = req.body;
 
@@ -116,9 +115,12 @@ export async function createCliente(req, res, next) {
 
 export async function updateCliente(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
     const data = req.body;
+    const cleanId = String(uuid).replace(/^CLI-/i, '').trim();
+    const numId = /^\d+$/.test(cleanId) ? parseInt(cleanId, 10) : -1;
 
     try {
       await pool.query(
@@ -128,8 +130,8 @@ export async function updateCliente(req, res, next) {
            Direccion = COALESCE(?, Direccion),
            Telefono = COALESCE(?, Telefono),
            Zona = COALESCE(?, Zona)
-         WHERE (uuid = ? OR IDCliente = ?) AND (cuenta_id = ? OR cuenta_id IS NULL)`,
-        [data.nombre, data.responsable, data.direccion, data.telefono, data.zona, uuid, uuid, cuentaId]
+         WHERE (uuid = ? OR IDCliente = ?) AND cuenta_id = ?`,
+        [data.nombre, data.responsable, data.direccion, data.telefono, data.zona, uuid, numId, cuentaId]
       );
     } catch (e) {
       await pool.query(
@@ -139,8 +141,8 @@ export async function updateCliente(req, res, next) {
            direccion = COALESCE(?, direccion),
            telefono = COALESCE(?, telefono),
            zona = COALESCE(?, zona)
-         WHERE uuid = ? OR id = ?`,
-        [data.nombre, data.responsable, data.direccion, data.telefono, data.zona, uuid, uuid]
+         WHERE uuid = ? AND cuenta_id = ?`,
+        [data.nombre, data.responsable, data.direccion, data.telefono, data.zona, uuid, cuentaId]
       );
     }
 
@@ -152,16 +154,19 @@ export async function updateCliente(req, res, next) {
 
 export async function deleteCliente(req, res, next) {
   try {
-    const cuentaId = req.user?.id || 1;
+    const cuentaId = Number(req.user?.id);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
     const { uuid } = req.params;
+    const cleanId = String(uuid).replace(/^CLI-/i, '').trim();
+    const numId = /^\d+$/.test(cleanId) ? parseInt(cleanId, 10) : -1;
 
     try {
       await pool.query(
-        'UPDATE Clientes SET Eliminado = 1, eliminado = 1 WHERE (uuid = ? OR IDCliente = ?) AND (cuenta_id = ? OR cuenta_id IS NULL)',
-        [uuid, uuid, cuentaId]
+        'UPDATE Clientes SET eliminado = 1 WHERE (uuid = ? OR IDCliente = ?) AND cuenta_id = ?',
+        [uuid, numId, cuentaId]
       );
     } catch (e) {
-      await pool.query('DELETE FROM Clientes WHERE uuid = ? OR IDCliente = ?', [uuid, uuid]);
+      await pool.query('DELETE FROM Clientes WHERE (uuid = ? OR IDCliente = ?) AND cuenta_id = ?', [uuid, numId, cuentaId]);
     }
 
     res.json({ success: true, message: 'Cliente eliminado exitosamente' });
