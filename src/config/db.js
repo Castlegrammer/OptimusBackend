@@ -129,6 +129,7 @@ export async function initDatabaseTables() {
   await ensureCol('Ventas', 'total_bs', 'DECIMAL(14,2) DEFAULT 0.00');
   await ensureCol('Ventas', 'tasa_bcv', 'DECIMAL(12,2) DEFAULT 0.00');
   await ensureCol('Ventas', 'inicial', 'DECIMAL(12,2) DEFAULT 0.00');
+  await ensureCol('Ventas', 'metodo_pago', 'VARCHAR(80) DEFAULT NULL');
   await ensureCol('Ventas', 'concepto', 'TEXT DEFAULT NULL');
   await ensureCol('Ventas', 'eliminado', 'TINYINT(1) DEFAULT 0');
   await ensureCol('Ventas', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');

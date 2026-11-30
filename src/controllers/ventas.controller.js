@@ -125,6 +125,7 @@ export async function getVentas(req, res, next) {
         total_bs: totalBs,
         tasa_bcv: Number(v.tasa ?? v.Tasa ?? v.tasa_bcv ?? 0),
         inicial: Number(v.inicial ?? v.Inicial ?? totalUsd),
+        metodo_pago: v.metodo_pago ?? v.MetodoPago ?? v.metodo ?? null,
         productos_resumen: productosSummary,
         total_cantidad: totalCantidad,
         detalles: detalles,
@@ -197,6 +198,7 @@ export async function getVentaById(req, res, next) {
         total: totalUsd,
         total_usd: totalUsd,
         total_bs: totalBs,
+        metodo_pago: v.metodo_pago ?? v.MetodoPago ?? v.metodo ?? null,
         detalles
       }
     });
@@ -225,7 +227,8 @@ export async function createVenta(req, res, next) {
       total_usd,
       total_bs,
       tasa_bcv,
-      inicial = 0, 
+      inicial = 0,
+      metodo_pago = null,
       detalles = [] 
     } = req.body;
 
@@ -234,6 +237,7 @@ export async function createVenta(req, res, next) {
     const totalBsAmount = parseFloat(total_bs) || 0;
     const initialAmount = parseFloat(inicial) || totalAmount;
     const bcvRateVal = parseFloat(tasa_bcv) || 0;
+    const metodoPagoVal = metodo_pago ? String(metodo_pago).trim().slice(0, 80) : null;
 
     // Resumen en texto de los productos para guardar directamente en cabecera si existe columna
     const productosTexto = detalles.map(d => `${d.cantidad || 1}x ${d.producto || 'Producto'}`).join(', ');
@@ -258,6 +262,8 @@ export async function createVenta(req, res, next) {
       tasa: bcvRateVal,
       tasa_bcv: bcvRateVal,
       inicial: initialAmount,
+      metodo_pago: metodoPagoVal,
+      metodopago: metodoPagoVal,
       concepto: productosTexto,
       descripcion: productosTexto,
       productos: productosTexto,
@@ -462,6 +468,7 @@ export async function createVenta(req, res, next) {
       uuid: ventaUuid,
       total_usd: totalAmount,
       total_bs: totalBsAmount,
+      metodo_pago: metodoPagoVal,
       productos_resumen: productosTexto
     });
   } catch (error) {
