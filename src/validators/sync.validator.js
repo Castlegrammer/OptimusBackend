@@ -1,5 +1,18 @@
 import { z } from 'zod';
 
+// Helper para aceptar strings tolerando null, undefined o números desde SQLite/B4A
+const safeString = (defaultValue = '') =>
+  z.preprocess((val) => {
+    if (val === undefined || val === null) return defaultValue;
+    return String(val);
+  }, z.string());
+
+const nullableString = () =>
+  z.preprocess((val) => {
+    if (val === undefined || val === null || val === '') return null;
+    return String(val);
+  }, z.string().nullable());
+
 // Helper para aceptar números tanto en string como en formato numérico nativo
 const numericField = (defaultValue = 0) =>
   z.preprocess((val) => {
@@ -21,139 +34,139 @@ const booleanFlag = (defaultValue = 0) =>
 
 // 1. Categoría
 export const syncCategoriaSchema = z.object({
-  uuid: z.string().min(1, 'El UUID de la categoría es requerido'),
-  nombre: z.string().trim().min(1, 'El nombre de la categoría es requerido'),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID de la categoría es requerido'),
+  nombre: safeString('').transform((v) => v.trim()),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 2. Cliente
 export const syncClienteSchema = z.object({
-  uuid: z.string().min(1, 'El UUID del cliente es requerido'),
-  nombre: z.string().trim().min(1, 'El nombre del cliente es requerido'),
-  responsable: z.string().trim().default('').optional(),
-  direccion: z.string().trim().default('').optional(),
-  telefono: z.string().trim().default('').optional(),
-  zona: z.string().trim().default('').optional(),
-  fecha_creacion: z.string().default('').optional(),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del cliente es requerido'),
+  nombre: safeString('').transform((v) => v.trim()),
+  responsable: safeString('').transform((v) => v.trim()).optional(),
+  direccion: safeString('').transform((v) => v.trim()).optional(),
+  telefono: safeString('').transform((v) => v.trim()).optional(),
+  zona: safeString('').transform((v) => v.trim()).optional(),
+  fecha_creacion: safeString('').optional(),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 3. Proveedor
 export const syncProveedorSchema = z.object({
-  uuid: z.string().min(1, 'El UUID del proveedor es requerido'),
-  nombre: z.string().trim().min(1, 'El nombre del proveedor es requerido'),
-  responsable: z.string().trim().default('').optional(),
-  direccion: z.string().trim().default('').optional(),
-  telefono: z.string().trim().default('').optional(),
-  zona: z.string().trim().default('').optional(),
-  fecha_creacion: z.string().default('').optional(),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del proveedor es requerido'),
+  nombre: safeString('').transform((v) => v.trim()),
+  responsable: safeString('').transform((v) => v.trim()).optional(),
+  direccion: safeString('').transform((v) => v.trim()).optional(),
+  telefono: safeString('').transform((v) => v.trim()).optional(),
+  zona: safeString('').transform((v) => v.trim()).optional(),
+  fecha_creacion: safeString('').optional(),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 4. Producto
 export const syncProductoSchema = z.object({
-  uuid: z.string().min(1, 'El UUID del producto es requerido'),
-  nombre: z.string().trim().min(1, 'El nombre del producto es requerido'),
-  descripcion: z.string().default('').optional(),
-  categoria: z.string().default('').optional(),
-  categoria_uuid: z.string().nullable().optional(),
-  proveedor: z.string().default('').optional(),
-  proveedor_uuid: z.string().nullable().optional(),
-  marca: z.string().default('').optional(),
-  tamano: z.string().default('').optional(),
-  color: z.string().default('').optional(),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del producto es requerido'),
+  nombre: safeString('').transform((v) => v.trim()),
+  descripcion: safeString('').optional(),
+  categoria: safeString('').optional(),
+  categoria_uuid: nullableString().optional(),
+  proveedor: safeString('').optional(),
+  proveedor_uuid: nullableString().optional(),
+  marca: safeString('').optional(),
+  tamano: safeString('').optional(),
+  color: safeString('').optional(),
   cantidad: numericField(0).optional(),
   costo: numericField(0).optional(),
   precio: numericField(0).optional(),
-  unidad: z.string().default('Unidad').optional(),
+  unidad: safeString('Unidad').optional(),
   maximo: numericField(0).optional(),
   minimo: numericField(0).optional(),
-  fecha_vencimiento: z.string().default('').optional(),
-  foto: z.string().nullable().optional(),
+  fecha_vencimiento: safeString('').optional(),
+  foto: nullableString().optional(),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 5. Venta
 export const syncVentaSchema = z.object({
-  uuid: z.string().min(1, 'El UUID de la venta es requerido'),
-  cliente: z.string().default('').optional(),
-  cliente_uuid: z.string().nullable().optional(),
-  fecha: z.string().default(''),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID de la venta es requerido'),
+  cliente: safeString('').optional(),
+  cliente_uuid: nullableString().optional(),
+  fecha: safeString(''),
   total: numericField(0),
   inicial: numericField(0).optional(),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 6. Venta Detalle
 export const syncVentaDetalleSchema = z.object({
-  uuid: z.string().min(1, 'El UUID del detalle es requerido'),
-  venta_uuid: z.string().min(1, 'El UUID de la venta asociada es requerido'),
-  producto_uuid: z.string().nullable().optional(),
-  producto: z.string().min(1, 'El nombre del producto es requerido'),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del detalle es requerido'),
+  venta_uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID de la venta asociada es requerido'),
+  producto_uuid: nullableString().optional(),
+  producto: safeString('Producto'),
   cantidad: numericField(1),
   precio: numericField(0),
   total: numericField(0),
-  fecha: z.string().default('').optional(),
+  fecha: safeString('').optional(),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 7. Compra
 export const syncCompraSchema = z.object({
-  uuid: z.string().min(1, 'El UUID de la compra es requerido'),
-  proveedor: z.string().default('').optional(),
-  proveedor_uuid: z.string().nullable().optional(),
-  fecha: z.string().default(''),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID de la compra es requerido'),
+  proveedor: safeString('').optional(),
+  proveedor_uuid: nullableString().optional(),
+  fecha: safeString(''),
   total: numericField(0),
   inicial: numericField(0).optional(),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 8. Compra Detalle
 export const syncCompraDetalleSchema = z.object({
-  uuid: z.string().min(1, 'El UUID del detalle de compra es requerido'),
-  compra_uuid: z.string().min(1, 'El UUID de la compra asociada es requerido'),
-  producto_uuid: z.string().nullable().optional(),
-  producto: z.string().min(1, 'El nombre del producto es requerido'),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del detalle de compra es requerido'),
+  compra_uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID de la compra asociada es requerido'),
+  producto_uuid: nullableString().optional(),
+  producto: safeString('Producto'),
   cantidad: numericField(1),
   precio: numericField(0),
   total: numericField(0),
-  fecha: z.string().default('').optional(),
+  fecha: safeString('').optional(),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 9. Abonos Clientes
 export const syncAbonoClienteSchema = z.object({
-  uuid: z.string().min(1, 'El UUID del abono es requerido'),
-  cliente: z.string().default('').optional(),
-  cliente_uuid: z.string().nullable().optional(),
-  fecha: z.string().default(''),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del abono es requerido'),
+  cliente: safeString('').optional(),
+  cliente_uuid: nullableString().optional(),
+  fecha: safeString(''),
   monto: numericField(0),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // 10. Pagos Proveedores
 export const syncPagoProveedorSchema = z.object({
-  uuid: z.string().min(1, 'El UUID del pago es requerido'),
-  proveedor: z.string().default('').optional(),
-  proveedor_uuid: z.string().nullable().optional(),
-  fecha: z.string().default(''),
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del pago es requerido'),
+  proveedor: safeString('').optional(),
+  proveedor_uuid: nullableString().optional(),
+  fecha: safeString(''),
   monto: numericField(0),
   eliminado: booleanFlag(0).optional(),
-  updated_at: z.string().optional()
+  updated_at: nullableString().optional()
 });
 
 // Payload completo de Push Sync
 export const pushSyncPayloadSchema = z.object({
-  dispositivo_id: z.string().default('android-app').optional(),
+  dispositivo_id: safeString('android-app').optional(),
   categorias: z.array(syncCategoriaSchema).default([]),
   clientes: z.array(syncClienteSchema).default([]),
   proveedores: z.array(syncProveedorSchema).default([]),

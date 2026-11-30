@@ -163,6 +163,7 @@ export async function pushSync(req, res, next) {
     } = req.body;
 
     let totalProcesados = 0;
+    const syncErrors = [];
     const syncedUuids = {
       categorias: [],
       clientes: [],
@@ -180,6 +181,7 @@ export async function pushSync(req, res, next) {
     if (categorias.length > 0) {
       const catCols = await getTableColumns(connection, 'Categorias');
       for (const c of categorias) {
+        if (!c.eliminado && (!c.nombre || !String(c.nombre).trim())) continue;
         try {
           await upsertTenantRow(
             connection,
@@ -193,11 +195,12 @@ export async function pushSync(req, res, next) {
             },
             ['idcategoria']
           );
+          syncedUuids.categorias.push(c.uuid);
+          totalProcesados++;
         } catch (eCat) {
           console.warn('Sync push categoria error:', eCat.message);
+          syncErrors.push({ table: 'categorias', uuid: c.uuid, error: eCat.message });
         }
-        syncedUuids.categorias.push(c.uuid);
-        totalProcesados++;
       }
     }
 
@@ -205,6 +208,7 @@ export async function pushSync(req, res, next) {
     if (clientes.length > 0) {
       const cliCols = await getTableColumns(connection, 'Clientes');
       for (const c of clientes) {
+        if (!c.eliminado && (!c.nombre || !String(c.nombre).trim())) continue;
         const fechaCreacionC = c.fecha_creacion || formatNowMySQL();
         try {
           await upsertTenantRow(
@@ -224,11 +228,12 @@ export async function pushSync(req, res, next) {
             },
             ['idcliente']
           );
+          syncedUuids.clientes.push(c.uuid);
+          totalProcesados++;
         } catch (errCli) {
           console.warn('Sync push cliente error:', errCli.message);
+          syncErrors.push({ table: 'clientes', uuid: c.uuid, error: errCli.message });
         }
-        syncedUuids.clientes.push(c.uuid);
-        totalProcesados++;
       }
     }
 
@@ -236,6 +241,7 @@ export async function pushSync(req, res, next) {
     if (proveedores.length > 0) {
       const provCols = await getTableColumns(connection, 'Proveedores');
       for (const p of proveedores) {
+        if (!p.eliminado && (!p.nombre || !String(p.nombre).trim())) continue;
         const fechaCreacionP = p.fecha_creacion || formatNowMySQL();
         try {
           await upsertTenantRow(
@@ -255,11 +261,12 @@ export async function pushSync(req, res, next) {
             },
             ['idproveedor', 'idcliente']
           );
+          syncedUuids.proveedores.push(p.uuid);
+          totalProcesados++;
         } catch (errProv) {
           console.warn('Sync push proveedor error:', errProv.message);
+          syncErrors.push({ table: 'proveedores', uuid: p.uuid, error: errProv.message });
         }
-        syncedUuids.proveedores.push(p.uuid);
-        totalProcesados++;
       }
     }
 
@@ -267,6 +274,7 @@ export async function pushSync(req, res, next) {
     if (productos.length > 0) {
       const prodCols = await getTableColumns(connection, 'Productos');
       for (const prod of productos) {
+        if (!prod.eliminado && (!prod.nombre || !String(prod.nombre).trim())) continue;
         try {
           await upsertTenantRow(
             connection,
@@ -296,11 +304,12 @@ export async function pushSync(req, res, next) {
             },
             ['idproducto']
           );
+          syncedUuids.productos.push(prod.uuid);
+          totalProcesados++;
         } catch (eProd) {
           console.warn('Sync push producto error:', eProd.message);
+          syncErrors.push({ table: 'productos', uuid: prod.uuid, error: eProd.message });
         }
-        syncedUuids.productos.push(prod.uuid);
-        totalProcesados++;
       }
     }
 
@@ -325,11 +334,12 @@ export async function pushSync(req, res, next) {
             },
             ['idventa']
           );
+          syncedUuids.ventas.push(v.uuid);
+          totalProcesados++;
         } catch (eV) {
           console.warn('Sync push venta error:', eV.message);
+          syncErrors.push({ table: 'ventas', uuid: v.uuid, error: eV.message });
         }
-        syncedUuids.ventas.push(v.uuid);
-        totalProcesados++;
       }
     }
 
@@ -357,11 +367,12 @@ export async function pushSync(req, res, next) {
             },
             ['idventadetalle', 'iddetalle']
           );
+          syncedUuids.venta_detalles.push(vd.uuid);
+          totalProcesados++;
         } catch (eVD) {
           console.warn('Sync push venta detalle error:', eVD.message);
+          syncErrors.push({ table: 'venta_detalles', uuid: vd.uuid, error: eVD.message });
         }
-        syncedUuids.venta_detalles.push(vd.uuid);
-        totalProcesados++;
       }
     }
 
@@ -391,11 +402,12 @@ export async function pushSync(req, res, next) {
             },
             ['idcompra']
           );
+          syncedUuids.compras.push(c.uuid);
+          totalProcesados++;
         } catch (eC) {
           console.warn('Sync push compra error:', eC.message);
+          syncErrors.push({ table: 'compras', uuid: c.uuid, error: eC.message });
         }
-        syncedUuids.compras.push(c.uuid);
-        totalProcesados++;
       }
     }
 
@@ -424,11 +436,12 @@ export async function pushSync(req, res, next) {
             },
             ['idcompradetalle', 'iddetalle']
           );
+          syncedUuids.compra_detalles.push(cd.uuid);
+          totalProcesados++;
         } catch (eCD) {
           console.warn('Sync push compra detalle error:', eCD.message);
+          syncErrors.push({ table: 'compra_detalles', uuid: cd.uuid, error: eCD.message });
         }
-        syncedUuids.compra_detalles.push(cd.uuid);
-        totalProcesados++;
       }
     }
 
@@ -452,11 +465,12 @@ export async function pushSync(req, res, next) {
             },
             ['idabono']
           );
+          syncedUuids.abonos_clientes.push(a.uuid);
+          totalProcesados++;
         } catch (eA) {
           console.warn('Sync push abono error:', eA.message);
+          syncErrors.push({ table: 'abonos_clientes', uuid: a.uuid, error: eA.message });
         }
-        syncedUuids.abonos_clientes.push(a.uuid);
-        totalProcesados++;
       }
     }
 
@@ -480,11 +494,12 @@ export async function pushSync(req, res, next) {
             },
             ['idabono', 'idpago']
           );
+          syncedUuids.pagos_proveedores.push(p.uuid);
+          totalProcesados++;
         } catch (eP) {
           console.warn('Sync push pago proveedor error:', eP.message);
+          syncErrors.push({ table: 'pagos_proveedores', uuid: p.uuid, error: eP.message });
         }
-        syncedUuids.pagos_proveedores.push(p.uuid);
-        totalProcesados++;
       }
     }
 
@@ -506,6 +521,8 @@ export async function pushSync(req, res, next) {
       message: 'Sincronización PUSH completada con éxito',
       server_time: serverTime,
       total_procesados: totalProcesados,
+      failed_count: syncErrors.length,
+      ...(syncErrors.length > 0 && { errors: syncErrors }),
       synced_uuids: syncedUuids
     });
   } catch (error) {
@@ -526,14 +543,13 @@ export async function pullSync(req, res, next) {
   const serverTime = new Date().toISOString();
 
   try {
-    // 1. Categorías (aislamiento estricto por cuenta_id = ?)
+    // 1. Categorías (aislamiento estricto por cuenta_id = ?, incluye eliminados para propagar borrados al móvil)
     let categorias = [];
     try {
       const resCat = await selectTenantRows(
         'Categorias',
         cuentaId,
-        sinceSql,
-        '(eliminado = 0 OR eliminado IS NULL)'
+        sinceSql
       );
       categorias = resCat.map((c) => ({
         id: c.id || c.IDCategoria || c.ID,
@@ -586,14 +602,13 @@ export async function pullSync(req, res, next) {
       console.warn('Sync proveedores pull warning:', eProv.message);
     }
 
-    // 4. Productos (aislamiento estricto por cuenta_id = ?)
+    // 4. Productos (aislamiento estricto por cuenta_id = ?, incluye eliminados para propagar borrados al móvil)
     let productos = [];
     try {
       const resProd = await selectTenantRows(
         'Productos',
         cuentaId,
-        sinceSql,
-        '(eliminado = 0 OR eliminado IS NULL)'
+        sinceSql
       );
       productos = resProd.map((p) => ({
         uuid: p.uuid || `PROD-${p.id || p.IDProducto || p.ID}`,

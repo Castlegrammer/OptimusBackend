@@ -1,6 +1,25 @@
 import { v4 as uuidv4 } from 'uuid';
 import { pool } from '../config/db.js';
 
+let cachedCategoriaPk = null;
+
+async function getCategoriaPkColumn() {
+  if (cachedCategoriaPk) return cachedCategoriaPk;
+  try {
+    const [cols] = await pool.query('SHOW COLUMNS FROM `Categorias`');
+    const names = cols.map((c) => c.Field);
+    const pk =
+      names.find((n) => n.toLowerCase() === 'idcategoria') ||
+      names.find((n) => n.toLowerCase() === 'id') ||
+      cols.find((c) => c.Key === 'PRI')?.Field ||
+      null;
+    cachedCategoriaPk = pk;
+    return pk;
+  } catch (e) {
+    return null;
+  }
+}
+
 export async function getCategorias(req, res, next) {
   try {
     const cuentaId = Number(req.user?.id);
@@ -45,14 +64,17 @@ export async function getCategorias(req, res, next) {
       }
     } catch (e) {}
 
-    const data = (rows || []).map(c => ({
-      id: c.id || c.ID,
-      uuid: c.uuid || c.UUID || `cat-${c.id}`,
-      nombre: c.nombre || c.Nombre || '',
-      cuenta_id: c.cuenta_id || cuentaId,
-      total_productos: productCounts[c.nombre || c.Nombre] || 0,
-      updated_at: c.updated_at || ''
-    }));
+    const data = (rows || []).map(c => {
+      const rowId = c.IDCategoria || c.id || c.ID;
+      return {
+        id: rowId,
+        uuid: c.uuid || c.UUID || `cat-${rowId}`,
+        nombre: c.nombre || c.Nombre || '',
+        cuenta_id: c.cuenta_id || cuentaId,
+        total_productos: productCounts[c.nombre || c.Nombre] || 0,
+        updated_at: c.updated_at || ''
+      };
+    });
 
     res.json({
       success: true,
@@ -133,13 +155,16 @@ export async function updateCategoria(req, res, next) {
 
     const cleanId = String(uuid).replace(/^CAT-/i, '').trim();
     const numId = /^\d+$/.test(cleanId) ? parseInt(cleanId, 10) : -1;
+    const pkCol = await getCategoriaPkColumn();
+    const whereClause = pkCol ? `(uuid = ? OR \`${pkCol}\` = ?) AND cuenta_id = ?` : `uuid = ? AND cuenta_id = ?`;
+    const whereParams = pkCol ? [uuid, numId, cuentaId] : [uuid, cuentaId];
 
     // 1. Obtener nombre anterior (solo del usuario autenticado)
     let oldName = null;
     try {
       const [old] = await pool.query(
-        'SELECT nombre FROM Categorias WHERE (uuid = ? OR id = ?) AND cuenta_id = ? LIMIT 1',
-        [uuid, numId, cuentaId]
+        `SELECT nombre FROM Categorias WHERE ${whereClause} LIMIT 1`,
+        whereParams
       );
       if (old.length > 0) {
         oldName = old[0].nombre || old[0].Nombre;
@@ -148,8 +173,8 @@ export async function updateCategoria(req, res, next) {
 
     // 2. Actualizar Categoria (estrictamente por cuenta_id)
     await pool.query(
-      'UPDATE Categorias SET nombre = ? WHERE (uuid = ? OR id = ?) AND cuenta_id = ?',
-      [cleanNombre, uuid, numId, cuentaId]
+      `UPDATE Categorias SET nombre = ? WHERE ${whereClause}`,
+      [cleanNombre, ...whereParams]
     );
 
     // 3. Propagar cambio a Productos del mismo usuario si cambió de nombre
@@ -180,14 +205,17 @@ export async function deleteCategoria(req, res, next) {
     const { uuid } = req.params;
     const cleanId = String(uuid).replace(/^CAT-/i, '').trim();
     const numId = /^\d+$/.test(cleanId) ? parseInt(cleanId, 10) : -1;
+    const pkCol = await getCategoriaPkColumn();
+    const whereClause = pkCol ? `(uuid = ? OR \`${pkCol}\` = ?) AND cuenta_id = ?` : `uuid = ? AND cuenta_id = ?`;
+    const whereParams = pkCol ? [uuid, numId, cuentaId] : [uuid, cuentaId];
 
     try {
       await pool.query(
-        'UPDATE Categorias SET eliminado = 1 WHERE (uuid = ? OR id = ?) AND cuenta_id = ?',
-        [uuid, numId, cuentaId]
+        `UPDATE Categorias SET eliminado = 1 WHERE ${whereClause}`,
+        whereParams
       );
     } catch (e) {
-      await pool.query('DELETE FROM Categorias WHERE (uuid = ? OR id = ?) AND cuenta_id = ?', [uuid, numId, cuentaId]);
+      await pool.query(`DELETE FROM Categorias WHERE ${whereClause}`, whereParams);
     }
 
     res.json({ success: true, message: 'Categoría eliminada' });
