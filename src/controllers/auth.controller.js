@@ -36,18 +36,34 @@ async function findUserByEmail(email) {
       [cleanEmail, cleanEmail]
     );
     if (rows && rows.length > 0) {
-      return { user: rows[0], tableName: 'Usuario' };
+      return { user: rows[0], tableName: 'Usuario', isSubUser: false };
     }
   } catch (e3) {}
 
-  return { user: null, tableName: 'Cuenta' };
+  // Buscar sub-usuario / cajero asignado a un local en UsuariosLocal
+  try {
+    const [subRows] = await pool.query(
+      `SELECT u.*, a.nombre AS almacen_nombre_actual, c.Moneda AS cuenta_moneda, c.Fecha AS cuenta_fecha
+       FROM \`UsuariosLocal\` u
+       LEFT JOIN \`Almacenes\` a ON a.uuid = u.almacen_uuid AND a.cuenta_id = u.cuenta_id
+       LEFT JOIN \`Cuenta\` c ON c.id = u.cuenta_id
+       WHERE LOWER(u.email) = ? AND (u.eliminado = 0 OR u.eliminado IS NULL)
+       LIMIT 1`,
+      [cleanEmail]
+    );
+    if (subRows && subRows.length > 0) {
+      return { user: subRows[0], tableName: 'UsuariosLocal', isSubUser: true };
+    }
+  } catch (e4) {}
+
+  return { user: null, tableName: 'Cuenta', isSubUser: false };
 }
 
 export async function login(req, res, next) {
   try {
     const { email, password } = req.body;
 
-    const { user, tableName } = await findUserByEmail(email);
+    const { user, tableName, isSubUser } = await findUserByEmail(email);
 
     if (!user) {
       return res.status(401).json({
@@ -88,13 +104,15 @@ export async function login(req, res, next) {
       });
     }
 
-    const userId = user.id || user.IDCuenta || user.IDUsuario || user.Id || 1;
+    const userId = isSubUser ? Number(user.cuenta_id) : (user.id || user.IDCuenta || user.IDUsuario || user.Id || 1);
     const userUuid = user.uuid || user.UUID || uuidv4();
     const userName = user.Nombre || user.nombre || 'Administrador';
     const userEmail = user.email || user.Email || email;
-    const userMoneda = user.Moneda || user.moneda || 'USD';
-    const userTipo = user.Tipo || user.tipo || 'Administrador';
-    const userFecha = user.Fecha || user.fecha || '';
+    const userMoneda = isSubUser ? (user.cuenta_moneda || 'USD') : (user.Moneda || user.moneda || 'USD');
+    const userTipo = isSubUser ? (user.rol || 'Cajero') : (user.Tipo || user.tipo || 'Administrador');
+    const userFecha = isSubUser ? (user.cuenta_fecha || '') : (user.Fecha || user.fecha || '');
+    const almacenUuid = isSubUser ? (user.almacen_uuid || null) : null;
+    const almacenNombre = isSubUser ? (user.almacen_nombre_actual || user.almacen_nombre || '') : '';
 
     // Si la contraseña no estaba encriptada en la BD, la encriptamos de inmediato
     if (shouldEncrypt) {
@@ -119,7 +137,10 @@ export async function login(req, res, next) {
         email: userEmail,
         nombre: userName,
         tipo: userTipo,
-        moneda: userMoneda
+        moneda: userMoneda,
+        es_subusuario: Boolean(isSubUser),
+        almacen_uuid: almacenUuid,
+        almacen_nombre: almacenNombre
       },
       process.env.JWT_SECRET || 'super_secret_optimus360_jwt_key_2026_xyz987',
       { expiresIn: process.env.JWT_EXPIRES_IN || '30d' }
@@ -136,7 +157,10 @@ export async function login(req, res, next) {
         email: userEmail,
         moneda: userMoneda,
         tipo: userTipo,
-        fecha: userFecha
+        fecha: userFecha,
+        es_subusuario: Boolean(isSubUser),
+        almacen_uuid: almacenUuid,
+        almacen_nombre: almacenNombre
       }
     });
   } catch (error) {
@@ -210,7 +234,7 @@ export async function register(req, res, next) {
 
 export async function getProfile(req, res, next) {
   try {
-    const { user } = await findUserByEmail(req.user.email);
+    const { user, isSubUser } = await findUserByEmail(req.user.email);
 
     if (!user) {
       return res.status(404).json({
@@ -222,12 +246,15 @@ export async function getProfile(req, res, next) {
     res.json({
       success: true,
       user: {
-        id: user.id || user.IDCuenta || user.IDUsuario || req.user.id,
+        id: isSubUser ? Number(user.cuenta_id) : (user.id || user.IDCuenta || user.IDUsuario || req.user.id),
         uuid: user.uuid || req.user.uuid,
         nombre: user.Nombre || user.nombre,
         email: user.email || user.Email,
-        moneda: user.Moneda || user.moneda,
-        tipo: user.Tipo || user.tipo
+        moneda: isSubUser ? (user.cuenta_moneda || 'USD') : (user.Moneda || user.moneda),
+        tipo: isSubUser ? (user.rol || 'Cajero') : (user.Tipo || user.tipo),
+        es_subusuario: Boolean(isSubUser),
+        almacen_uuid: isSubUser ? (user.almacen_uuid || null) : null,
+        almacen_nombre: isSubUser ? (user.almacen_nombre_actual || user.almacen_nombre || '') : ''
       }
     });
   } catch (error) {

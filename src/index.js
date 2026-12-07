@@ -17,6 +17,7 @@ import categoriasRoutes from './routes/categorias.routes.js';
 import comprasRoutes from './routes/compras.routes.js';
 import almacenesRoutes from './routes/almacenes.routes.js';
 import trasladosRoutes from './routes/traslados.routes.js';
+import usuariosRoutes from './routes/usuarios.routes.js';
 
 dotenv.config();
 
@@ -128,6 +129,7 @@ app.use('/api/v1/categorias', categoriasRoutes);
 app.use('/api/v1/compras', comprasRoutes);
 app.use('/api/v1/almacenes', almacenesRoutes);
 app.use('/api/v1/traslados', trasladosRoutes);
+app.use('/api/v1/usuarios', usuariosRoutes);
 
 // Manejadores de error
 app.use(notFoundHandler);

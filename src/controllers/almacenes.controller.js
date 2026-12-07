@@ -477,3 +477,348 @@ export async function deleteAlmacen(req, res, next) {
     next(error);
   }
 }
+
+/**
+ * Helper dinámico para ajustar Productos.cantidad por un delta (positivo o negativo)
+ * manteniendo compatibilidad con columnas heredadas (cantidad/Cantidad, id/IDProducto).
+ */
+async function applyDeltaToGlobalProduct(connection, cuentaId, productoUuid, delta) {
+  if (!productoUuid || Math.abs(delta) < 0.0001) return;
+  const [cols] = await connection.query('SHOW COLUMNS FROM `Productos`');
+  const colNames = cols.map((c) => c.Field);
+  const stockCols = colNames.filter((c) => ['cantidad', 'existencia', 'stock', 'stock_actual'].includes(c.toLowerCase()));
+  const activeStockCols = stockCols.length > 0 ? stockCols : ['cantidad'];
+  const idCol = colNames.find((c) => c.toLowerCase() === 'id') || colNames.find((c) => c.toLowerCase() === 'idproducto') || 'id';
+  const uuidCol = colNames.find((c) => c.toLowerCase() === 'uuid');
+
+  let row = null;
+  if (uuidCol && !String(productoUuid).startsWith('PROD-')) {
+    const [rows] = await connection.query(
+      `SELECT * FROM Productos WHERE \`${uuidCol}\` = ? AND cuenta_id = ? LIMIT 1 FOR UPDATE`,
+      [productoUuid, cuentaId]
+    );
+    if (rows.length > 0) row = rows[0];
+  }
+  if (!row && /^PROD-(\d+)$/i.test(String(productoUuid))) {
+    const numId = parseInt(String(productoUuid).replace(/^PROD-/i, ''), 10);
+    const [rows] = await connection.query(
+      `SELECT * FROM Productos WHERE \`${idCol}\` = ? AND cuenta_id = ? LIMIT 1 FOR UPDATE`,
+      [numId, cuentaId]
+    );
+    if (rows.length > 0) row = rows[0];
+  }
+  if (!row) return;
+
+  const currentVal = Number(row.cantidad ?? row.Cantidad ?? row.existencia ?? row.stock ?? 0) || 0;
+  const nextVal = Number(Math.max(0, currentVal + delta).toFixed(2));
+  const setClauses = activeStockCols.map((c) => `\`${c}\` = ?`).join(', ');
+  const vals = activeStockCols.map(() => nextVal);
+
+  if (row[idCol] !== undefined && row[idCol] !== null) {
+    await connection.query(
+      `UPDATE Productos SET ${setClauses} WHERE \`${idCol}\` = ? AND cuenta_id = ?`,
+      [...vals, row[idCol], cuentaId]
+    );
+  } else if (uuidCol && row[uuidCol]) {
+    await connection.query(
+      `UPDATE Productos SET ${setClauses} WHERE \`${uuidCol}\` = ? AND cuenta_id = ?`,
+      [...vals, row[uuidCol], cuentaId]
+    );
+  }
+}
+
+function serializeAjuste(row) {
+  return {
+    id: row.id,
+    uuid: row.uuid,
+    codigo: row.codigo || '',
+    fecha: row.fecha || '',
+    almacen_uuid: row.almacen_uuid,
+    almacen_nombre: row.almacen_nombre || '',
+    producto_uuid: row.producto_uuid,
+    producto_nombre: row.producto_nombre || '',
+    tipo: row.tipo || 'merma',
+    cantidad_anterior: Number(row.cantidad_anterior) || 0,
+    cantidad_nueva: Number(row.cantidad_nueva) || 0,
+    diferencia: Number(row.diferencia) || 0,
+    motivo: row.motivo || '',
+    responsable: row.responsable || '',
+    costo_unitario: Number(row.costo_unitario) || 0,
+    impacto_costo_usd: Number(row.impacto_costo_usd) || 0,
+    updated_at: row.updated_at || ''
+  };
+}
+
+export async function getAjustesInventario(req, res, next) {
+  try {
+    const cuentaId = getAuthCuentaId(req);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+
+    const { almacen_uuid, tipo } = req.query;
+    const conditions = ['cuenta_id = ?', '(eliminado = 0 OR eliminado IS NULL)'];
+    const params = [cuentaId];
+
+    if (almacen_uuid) {
+      conditions.push('almacen_uuid = ?');
+      params.push(almacen_uuid);
+    }
+    if (tipo && tipo !== 'todos') {
+      conditions.push('tipo = ?');
+      params.push(tipo);
+    }
+
+    const [rows] = await pool.query(
+      `SELECT * FROM AjustesInventario WHERE ${conditions.join(' AND ')} ORDER BY id DESC LIMIT 300`,
+      params
+    );
+
+    res.json({
+      success: true,
+      data: (rows || []).map(serializeAjuste)
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function createAjusteInventario(req, res, next) {
+  const connection = await pool.getConnection();
+  try {
+    const cuentaId = getAuthCuentaId(req);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+
+    const {
+      almacen_uuid,
+      producto_uuid,
+      producto_nombre = 'Producto',
+      tipo = 'merma',
+      cantidad,
+      motivo,
+      costo_unitario = 0
+    } = req.body;
+
+    const validTypes = ['merma', 'vencimiento', 'rotura', 'ajuste_positivo', 'ajuste_negativo', 'conteo_fisico'];
+    if (!validTypes.includes(tipo)) {
+      return res.status(400).json({ success: false, message: 'Tipo de ajuste inválido.' });
+    }
+    if (!almacen_uuid || !producto_uuid) {
+      return res.status(400).json({ success: false, message: 'Debes seleccionar un almacén y un producto.' });
+    }
+    if (!motivo || !String(motivo).trim()) {
+      return res.status(400).json({ success: false, message: 'El motivo del ajuste es obligatorio.' });
+    }
+    const qtyNum = Number(cantidad);
+    if (Number.isNaN(qtyNum) || (tipo !== 'conteo_fisico' && qtyNum <= 0) || (tipo === 'conteo_fisico' && qtyNum < 0)) {
+      return res.status(400).json({ success: false, message: 'Ingresa una cantidad válida.' });
+    }
+
+    await connection.beginTransaction();
+
+    const [whRows] = await connection.query(
+      'SELECT uuid, nombre FROM Almacenes WHERE uuid = ? AND cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) LIMIT 1',
+      [almacen_uuid, cuentaId]
+    );
+    if (whRows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ success: false, message: 'Almacén no encontrado.' });
+    }
+
+    await reconcileInventoryForCuenta(connection, cuentaId);
+
+    const [invRows] = await connection.query(
+      `SELECT cantidad FROM InventarioAlmacen
+       WHERE cuenta_id = ? AND almacen_uuid = ? AND producto_uuid = ? AND (eliminado = 0 OR eliminado IS NULL)
+       LIMIT 1 FOR UPDATE`,
+      [cuentaId, almacen_uuid, producto_uuid]
+    );
+    const cantidadAnterior = Number(invRows[0]?.cantidad || 0);
+
+    let cantidadNueva = cantidadAnterior;
+    if (tipo === 'conteo_fisico') {
+      cantidadNueva = Number(qtyNum.toFixed(2));
+    } else if (tipo === 'ajuste_positivo') {
+      cantidadNueva = Number((cantidadAnterior + qtyNum).toFixed(2));
+    } else {
+      // merma, vencimiento, rotura, ajuste_negativo -> restan
+      if (qtyNum > cantidadAnterior + 0.0001) {
+        await connection.rollback();
+        return res.status(400).json({
+          success: false,
+          message: `No puedes descontar ${qtyNum} uds porque "${whRows[0].nombre}" solo tiene ${cantidadAnterior} uds disponibles.`
+        });
+      }
+      cantidadNueva = Number(Math.max(0, cantidadAnterior - qtyNum).toFixed(2));
+    }
+
+    const diferencia = Number((cantidadNueva - cantidadAnterior).toFixed(2));
+    const costoUnit = Number(costo_unitario) || 0;
+    const impactoCosto = Number((diferencia * costoUnit).toFixed(2));
+
+    await upsertWarehouseStock(connection, cuentaId, almacen_uuid, producto_uuid, cantidadNueva);
+    await applyDeltaToGlobalProduct(connection, cuentaId, producto_uuid, diferencia);
+
+    const [[countRow]] = await connection.query(
+      'SELECT COUNT(*) AS total FROM AjustesInventario WHERE cuenta_id = ?',
+      [cuentaId]
+    );
+    const codigo = `AJ-${String(Number(countRow?.total || 0) + 1).padStart(4, '0')}`;
+    const ajUuid = uuidv4();
+    const now = formatNowMySQL();
+    const responsable = req.user?.nombre || 'Administrador';
+
+    await connection.query(
+      `INSERT INTO AjustesInventario
+        (cuenta_id, uuid, codigo, fecha, almacen_uuid, almacen_nombre, producto_uuid, producto_nombre, tipo, cantidad_anterior, cantidad_nueva, diferencia, motivo, responsable, costo_unitario, impacto_costo_usd, eliminado)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      [
+        cuentaId,
+        ajUuid,
+        codigo,
+        now,
+        whRows[0].uuid,
+        whRows[0].nombre,
+        producto_uuid,
+        String(producto_nombre).trim(),
+        tipo,
+        cantidadAnterior,
+        cantidadNueva,
+        diferencia,
+        String(motivo).trim(),
+        responsable,
+        costoUnit,
+        impactoCosto
+      ]
+    );
+
+    await connection.commit();
+
+    const [created] = await pool.query(
+      'SELECT * FROM AjustesInventario WHERE uuid = ? AND cuenta_id = ? LIMIT 1',
+      [ajUuid, cuentaId]
+    );
+
+    res.status(201).json({
+      success: true,
+      message: `Ajuste ${codigo} registrado correctamente`,
+      data: serializeAjuste(created[0])
+    });
+  } catch (error) {
+    await connection.rollback();
+    next(error);
+  } finally {
+    connection.release();
+  }
+}
+
+export async function createConteoFisico(req, res, next) {
+  const connection = await pool.getConnection();
+  try {
+    const cuentaId = getAuthCuentaId(req);
+    if (!cuentaId) return res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+
+    const { almacen_uuid, motivo, items = [] } = req.body;
+    if (!almacen_uuid) {
+      return res.status(400).json({ success: false, message: 'Debes seleccionar el almacén a auditar.' });
+    }
+    if (!motivo || !String(motivo).trim()) {
+      return res.status(400).json({ success: false, message: 'El motivo / observación del conteo físico es obligatorio.' });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Ingresa el conteo de al menos un producto.' });
+    }
+
+    await connection.beginTransaction();
+
+    const [whRows] = await connection.query(
+      'SELECT uuid, nombre FROM Almacenes WHERE uuid = ? AND cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) LIMIT 1',
+      [almacen_uuid, cuentaId]
+    );
+    if (whRows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ success: false, message: 'Almacén no encontrado.' });
+    }
+
+    await reconcileInventoryForCuenta(connection, cuentaId);
+
+    const [[countRow]] = await connection.query(
+      'SELECT COUNT(*) AS total FROM AjustesInventario WHERE cuenta_id = ?',
+      [cuentaId]
+    );
+    let seq = Number(countRow?.total || 0);
+    const now = formatNowMySQL();
+    const responsable = req.user?.nombre || 'Administrador';
+
+    const resultados = [];
+    for (const item of items) {
+      const prodUuid = item.producto_uuid;
+      const contado = Number(item.cantidad_contada);
+      if (!prodUuid || Number.isNaN(contado) || contado < 0) continue;
+
+      const [invRows] = await connection.query(
+        `SELECT cantidad FROM InventarioAlmacen
+         WHERE cuenta_id = ? AND almacen_uuid = ? AND producto_uuid = ? AND (eliminado = 0 OR eliminado IS NULL)
+         LIMIT 1 FOR UPDATE`,
+        [cuentaId, almacen_uuid, prodUuid]
+      );
+      const teorico = Number(invRows[0]?.cantidad || 0);
+      const diferencia = Number((contado - teorico).toFixed(2));
+      const costoUnit = Number(item.costo_unitario) || 0;
+      const impactoCosto = Number((diferencia * costoUnit).toFixed(2));
+
+      if (Math.abs(diferencia) > 0.0001) {
+        seq += 1;
+        const codigo = `AJ-${String(seq).padStart(4, '0')}`;
+        const ajUuid = uuidv4();
+
+        await upsertWarehouseStock(connection, cuentaId, almacen_uuid, prodUuid, contado);
+        await applyDeltaToGlobalProduct(connection, cuentaId, prodUuid, diferencia);
+
+        await connection.query(
+          `INSERT INTO AjustesInventario
+            (cuenta_id, uuid, codigo, fecha, almacen_uuid, almacen_nombre, producto_uuid, producto_nombre, tipo, cantidad_anterior, cantidad_nueva, diferencia, motivo, responsable, costo_unitario, impacto_costo_usd, eliminado)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'conteo_fisico', ?, ?, ?, ?, ?, ?, ?, 0)`,
+          [
+            cuentaId,
+            ajUuid,
+            codigo,
+            now,
+            whRows[0].uuid,
+            whRows[0].nombre,
+            prodUuid,
+            String(item.producto_nombre || 'Producto').trim(),
+            teorico,
+            contado,
+            diferencia,
+            String(motivo).trim(),
+            responsable,
+            costoUnit,
+            impactoCosto
+          ]
+        );
+      }
+
+      resultados.push({
+        producto_uuid: prodUuid,
+        producto_nombre: item.producto_nombre || 'Producto',
+        teorico,
+        contado,
+        diferencia,
+        impacto_costo_usd: impactoCosto
+      });
+    }
+
+    await connection.commit();
+
+    const conDiferencia = resultados.filter((r) => Math.abs(r.diferencia) > 0.0001).length;
+    res.status(201).json({
+      success: true,
+      message: `Conteo físico completado (${resultados.length} productos revisados, ${conDiferencia} con diferencia ajustada).`,
+      data: resultados
+    });
+  } catch (error) {
+    await connection.rollback();
+    next(error);
+  } finally {
+    connection.release();
+  }
+}

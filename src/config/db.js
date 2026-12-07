@@ -130,6 +130,9 @@ export async function initDatabaseTables() {
   await ensureCol('Ventas', 'tasa_bcv', 'DECIMAL(12,2) DEFAULT 0.00');
   await ensureCol('Ventas', 'inicial', 'DECIMAL(12,2) DEFAULT 0.00');
   await ensureCol('Ventas', 'metodo_pago', 'VARCHAR(80) DEFAULT NULL');
+  await ensureCol('Ventas', 'almacen_uuid', 'VARCHAR(36) DEFAULT NULL');
+  await ensureCol('Ventas', 'almacen_nombre', 'VARCHAR(150) DEFAULT NULL');
+  await ensureCol('Ventas', 'vendedor_nombre', 'VARCHAR(150) DEFAULT NULL');
   await ensureCol('Ventas', 'concepto', 'TEXT DEFAULT NULL');
   await ensureCol('Ventas', 'eliminado', 'TINYINT(1) DEFAULT 0');
   await ensureCol('Ventas', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
@@ -400,6 +403,61 @@ export async function initDatabaseTables() {
           INDEX \`idx_trasladodetalles_cuenta\` (\`cuenta_id\`),
           INDEX \`idx_trasladodetalles_traslado\` (\`cuenta_id\`, \`traslado_uuid\`),
           INDEX \`idx_trasladodetalles_cuenta_updated\` (\`cuenta_id\`, \`updated_at\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `
+    },
+    {
+      name: 'AjustesInventario',
+      sql: `
+        CREATE TABLE IF NOT EXISTS \`AjustesInventario\` (
+          \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+          \`cuenta_id\` INT NOT NULL DEFAULT 1,
+          \`uuid\` VARCHAR(36) NOT NULL,
+          \`codigo\` VARCHAR(30) NOT NULL,
+          \`fecha\` VARCHAR(50) DEFAULT NULL,
+          \`almacen_uuid\` VARCHAR(36) NOT NULL,
+          \`almacen_nombre\` VARCHAR(150) DEFAULT '',
+          \`producto_uuid\` VARCHAR(36) NOT NULL,
+          \`producto_nombre\` VARCHAR(200) NOT NULL,
+          \`tipo\` VARCHAR(40) NOT NULL DEFAULT 'merma',
+          \`cantidad_anterior\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`cantidad_nueva\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`diferencia\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`motivo\` TEXT NOT NULL,
+          \`responsable\` VARCHAR(150) DEFAULT '',
+          \`costo_unitario\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`impacto_costo_usd\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`eliminado\` TINYINT(1) NOT NULL DEFAULT 0,
+          \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY \`uq_ajustesinventario_cuenta_uuid\` (\`cuenta_id\`, \`uuid\`),
+          INDEX \`idx_ajustesinventario_cuenta\` (\`cuenta_id\`),
+          INDEX \`idx_ajustesinventario_almacen\` (\`cuenta_id\`, \`almacen_uuid\`),
+          INDEX \`idx_ajustesinventario_cuenta_updated\` (\`cuenta_id\`, \`updated_at\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `
+    },
+    {
+      name: 'UsuariosLocal',
+      sql: `
+        CREATE TABLE IF NOT EXISTS \`UsuariosLocal\` (
+          \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+          \`cuenta_id\` INT NOT NULL DEFAULT 1,
+          \`uuid\` VARCHAR(36) NOT NULL,
+          \`nombre\` VARCHAR(150) NOT NULL,
+          \`email\` VARCHAR(150) NOT NULL,
+          \`password_hash\` VARCHAR(255) NOT NULL,
+          \`rol\` VARCHAR(50) NOT NULL DEFAULT 'Cajero',
+          \`almacen_uuid\` VARCHAR(36) DEFAULT NULL,
+          \`almacen_nombre\` VARCHAR(150) DEFAULT '',
+          \`activo\` TINYINT(1) NOT NULL DEFAULT 1,
+          \`eliminado\` TINYINT(1) NOT NULL DEFAULT 0,
+          \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY \`uq_usuarioslocal_cuenta_uuid\` (\`cuenta_id\`, \`uuid\`),
+          UNIQUE KEY \`uq_usuarioslocal_email\` (\`email\`),
+          INDEX \`idx_usuarioslocal_cuenta\` (\`cuenta_id\`),
+          INDEX \`idx_usuarioslocal_almacen\` (\`cuenta_id\`, \`almacen_uuid\`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `
     }

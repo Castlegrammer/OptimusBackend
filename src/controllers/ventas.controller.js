@@ -126,6 +126,9 @@ export async function getVentas(req, res, next) {
         tasa_bcv: Number(v.tasa ?? v.Tasa ?? v.tasa_bcv ?? 0),
         inicial: Number(v.inicial ?? v.Inicial ?? totalUsd),
         metodo_pago: v.metodo_pago ?? v.MetodoPago ?? v.metodo ?? null,
+        almacen_uuid: v.almacen_uuid ?? null,
+        almacen_nombre: v.almacen_nombre ?? '',
+        vendedor_nombre: v.vendedor_nombre ?? '',
         productos_resumen: productosSummary,
         total_cantidad: totalCantidad,
         detalles: detalles,
@@ -264,6 +267,9 @@ export async function createVenta(req, res, next) {
       inicial: initialAmount,
       metodo_pago: metodoPagoVal,
       metodopago: metodoPagoVal,
+      almacen_uuid: (req.user?.es_subusuario && req.user?.almacen_uuid) ? req.user.almacen_uuid : (req.body.almacen_uuid || null),
+      almacen_nombre: (req.user?.es_subusuario && req.user?.almacen_nombre) ? req.user.almacen_nombre : (req.body.almacen_nombre || ''),
+      vendedor_nombre: req.user?.nombre || 'Administrador',
       concepto: productosTexto,
       descripcion: productosTexto,
       productos: productosTexto,
@@ -455,6 +461,18 @@ export async function createVenta(req, res, next) {
           }
         } catch (stockErr) {
           console.error('[Ventas] Error descontando stock:', stockErr.message);
+        }
+
+        // 3.4 Descontar también del stock específico del almacén / sucursal si aplica
+        if (candidateVenta.almacen_uuid && prodUuid) {
+          try {
+            await connection.query(
+              `UPDATE InventarioAlmacen
+               SET cantidad = GREATEST(0, COALESCE(cantidad, 0) - ?)
+               WHERE cuenta_id = ? AND almacen_uuid = ? AND producto_uuid = ?`,
+              [itemQty, cuentaId, candidateVenta.almacen_uuid, prodUuid]
+            );
+          } catch (eInvWh) {}
         }
       }
     }
