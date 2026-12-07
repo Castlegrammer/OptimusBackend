@@ -61,12 +61,23 @@ export async function reconcileInventoryForCuenta(connection, cuentaId) {
   const { principal, all: warehouses } = await ensurePrincipalWarehouseForCuenta(connection, cuentaId);
   const validWhUuids = new Set(warehouses.map((w) => w.uuid));
 
-  const [productos] = await connection.query(
-    `SELECT id, uuid, cantidad, minimo, maximo
-     FROM Productos
-     WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL)`,
+  const [rawProductos] = await connection.query(
+    `SELECT * FROM Productos WHERE cuenta_id = ?`,
     [cuentaId]
   );
+
+  const productos = (rawProductos || [])
+    .filter((r) => Number(r.eliminado ?? r.Eliminado ?? 0) !== 1)
+    .map((r) => {
+      const idVal = r.id ?? r.IDProducto ?? r.ID ?? r.Id;
+      return {
+        id: idVal,
+        uuid: r.uuid ?? r.UUID ?? `PROD-${idVal}`,
+        cantidad: Number(r.cantidad ?? r.Cantidad ?? 0) || 0,
+        minimo: Number(r.minimo ?? r.Minimo ?? 5) || 5,
+        maximo: Number(r.maximo ?? r.Maximo ?? 0) || 0
+      };
+    });
 
   const [invRows] = await connection.query(
     `SELECT * FROM InventarioAlmacen
