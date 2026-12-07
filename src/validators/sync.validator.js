@@ -164,6 +164,70 @@ export const syncPagoProveedorSchema = z.object({
   updated_at: nullableString().optional()
 });
 
+// 11. Almacenes
+export const syncAlmacenSchema = z.object({
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del almacén es requerido'),
+  codigo: safeString('').optional(),
+  nombre: safeString('').transform((v) => v.trim()),
+  tipo: safeString('sucursal').optional(),
+  direccion: safeString('').optional(),
+  telefono: safeString('').optional(),
+  responsable: safeString('').optional(),
+  notas: safeString('').optional(),
+  es_principal: booleanFlag(0).optional(),
+  activo: booleanFlag(1).optional(),
+  fecha_creacion: safeString('').optional(),
+  eliminado: booleanFlag(0).optional(),
+  updated_at: nullableString().optional()
+});
+
+// 12. Inventario por Almacén
+export const syncInventarioAlmacenSchema = z.object({
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del registro de inventario es requerido'),
+  almacen_uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del almacén es requerido'),
+  producto_uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del producto es requerido'),
+  cantidad: numericField(0),
+  minimo: numericField(5).optional(),
+  maximo: numericField(0).optional(),
+  eliminado: booleanFlag(0).optional(),
+  updated_at: nullableString().optional()
+});
+
+// 13. Traslados
+export const syncTrasladoSchema = z.object({
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del traslado es requerido'),
+  codigo: safeString('').optional(),
+  fecha: safeString('').optional(),
+  almacen_origen_uuid: safeString('').refine((v) => v.trim().length > 0, 'El almacén origen es requerido'),
+  almacen_origen_nombre: safeString('').optional(),
+  almacen_destino_uuid: safeString('').refine((v) => v.trim().length > 0, 'El almacén destino es requerido'),
+  almacen_destino_nombre: safeString('').optional(),
+  estado: safeString('completado').optional(),
+  responsable: safeString('').optional(),
+  observacion: safeString('').optional(),
+  total_unidades: numericField(0).optional(),
+  valor_costo_usd: numericField(0).optional(),
+  valor_venta_usd: numericField(0).optional(),
+  fecha_recepcion: nullableString().optional(),
+  fecha_anulacion: nullableString().optional(),
+  eliminado: booleanFlag(0).optional(),
+  updated_at: nullableString().optional()
+});
+
+// 14. Traslado Detalles
+export const syncTrasladoDetalleSchema = z.object({
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del detalle de traslado es requerido'),
+  traslado_uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del traslado es requerido'),
+  producto_uuid: nullableString().optional(),
+  producto_nombre: safeString('Producto'),
+  categoria: safeString('General').optional(),
+  cantidad: numericField(1),
+  costo_unitario: numericField(0).optional(),
+  precio_unitario: numericField(0).optional(),
+  eliminado: booleanFlag(0).optional(),
+  updated_at: nullableString().optional()
+});
+
 // Payload completo de Push Sync
 export const pushSyncPayloadSchema = z.object({
   dispositivo_id: safeString('android-app').optional(),
@@ -176,7 +240,11 @@ export const pushSyncPayloadSchema = z.object({
   compras: z.array(syncCompraSchema).default([]),
   compra_detalles: z.array(syncCompraDetalleSchema).default([]),
   abonos_clientes: z.array(syncAbonoClienteSchema).default([]),
-  pagos_proveedores: z.array(syncPagoProveedorSchema).default([])
+  pagos_proveedores: z.array(syncPagoProveedorSchema).default([]),
+  almacenes: z.array(syncAlmacenSchema).default([]),
+  inventario_almacen: z.array(syncInventarioAlmacenSchema).default([]),
+  traslados: z.array(syncTrasladoSchema).default([]),
+  traslado_detalles: z.array(syncTrasladoDetalleSchema).default([])
 });
 
 // Query params de Pull Sync

@@ -159,7 +159,11 @@ export async function pushSync(req, res, next) {
       compras = [],
       compra_detalles = [],
       abonos_clientes = [],
-      pagos_proveedores = []
+      pagos_proveedores = [],
+      almacenes = [],
+      inventario_almacen = [],
+      traslados = [],
+      traslado_detalles = []
     } = req.body;
 
     let totalProcesados = 0;
@@ -174,7 +178,11 @@ export async function pushSync(req, res, next) {
       compras: [],
       compra_detalles: [],
       abonos_clientes: [],
-      pagos_proveedores: []
+      pagos_proveedores: [],
+      almacenes: [],
+      inventario_almacen: [],
+      traslados: [],
+      traslado_detalles: []
     };
 
     // 1. Categorías
@@ -503,6 +511,111 @@ export async function pushSync(req, res, next) {
       }
     }
 
+    // 11. Almacenes
+    if (almacenes.length > 0) {
+      const almCols = await getTableColumns(connection, 'Almacenes');
+      for (const a of almacenes) {
+        if (!a.eliminado && (!a.nombre || !String(a.nombre).trim())) continue;
+        try {
+          await upsertTenantRow(connection, 'Almacenes', almCols, cuentaId, a.uuid, {
+            codigo: a.codigo || '',
+            nombre: a.nombre || '',
+            tipo: a.tipo || 'sucursal',
+            direccion: a.direccion || '',
+            telefono: a.telefono || '',
+            responsable: a.responsable || '',
+            notas: a.notas || '',
+            es_principal: a.es_principal ? 1 : 0,
+            activo: a.activo === 0 ? 0 : 1,
+            fecha_creacion: a.fecha_creacion || formatNowMySQL(),
+            eliminado: a.eliminado ? 1 : 0
+          });
+          syncedUuids.almacenes.push(a.uuid);
+          totalProcesados++;
+        } catch (eA) {
+          console.warn('Sync push almacen error:', eA.message);
+          syncErrors.push({ table: 'almacenes', uuid: a.uuid, error: eA.message });
+        }
+      }
+    }
+
+    // 12. Inventario por Almacén
+    if (inventario_almacen.length > 0) {
+      const invCols = await getTableColumns(connection, 'InventarioAlmacen');
+      for (const inv of inventario_almacen) {
+        try {
+          await upsertTenantRow(connection, 'InventarioAlmacen', invCols, cuentaId, inv.uuid, {
+            almacen_uuid: inv.almacen_uuid,
+            producto_uuid: inv.producto_uuid,
+            cantidad: parseFloat(inv.cantidad) || 0,
+            minimo: parseFloat(inv.minimo ?? 5) || 5,
+            maximo: parseFloat(inv.maximo) || 0,
+            eliminado: inv.eliminado ? 1 : 0
+          });
+          syncedUuids.inventario_almacen.push(inv.uuid);
+          totalProcesados++;
+        } catch (eInv) {
+          console.warn('Sync push inventario_almacen error:', eInv.message);
+          syncErrors.push({ table: 'inventario_almacen', uuid: inv.uuid, error: eInv.message });
+        }
+      }
+    }
+
+    // 13. Traslados
+    if (traslados.length > 0) {
+      const trCols = await getTableColumns(connection, 'Traslados');
+      for (const tr of traslados) {
+        try {
+          await upsertTenantRow(connection, 'Traslados', trCols, cuentaId, tr.uuid, {
+            codigo: tr.codigo || `TR-${Date.now().toString().slice(-4)}`,
+            fecha: tr.fecha || formatNowMySQL(),
+            almacen_origen_uuid: tr.almacen_origen_uuid,
+            almacen_origen_nombre: tr.almacen_origen_nombre || '',
+            almacen_destino_uuid: tr.almacen_destino_uuid,
+            almacen_destino_nombre: tr.almacen_destino_nombre || '',
+            estado: tr.estado || 'completado',
+            responsable: tr.responsable || '',
+            observacion: tr.observacion || '',
+            total_unidades: parseFloat(tr.total_unidades) || 0,
+            valor_costo_usd: parseFloat(tr.valor_costo_usd) || 0,
+            valor_venta_usd: parseFloat(tr.valor_venta_usd) || 0,
+            fecha_recepcion: tr.fecha_recepcion || null,
+            fecha_anulacion: tr.fecha_anulacion || null,
+            eliminado: tr.eliminado ? 1 : 0
+          });
+          syncedUuids.traslados.push(tr.uuid);
+          totalProcesados++;
+        } catch (eTr) {
+          console.warn('Sync push traslado error:', eTr.message);
+          syncErrors.push({ table: 'traslados', uuid: tr.uuid, error: eTr.message });
+        }
+      }
+    }
+
+    // 14. Traslado Detalles
+    if (traslado_detalles.length > 0) {
+      const tdCols = await getTableColumns(connection, 'TrasladoDetalles');
+      for (const td of traslado_detalles) {
+        try {
+          await upsertTenantRow(connection, 'TrasladoDetalles', tdCols, cuentaId, td.uuid, {
+            traslado_uuid: td.traslado_uuid,
+            producto_uuid: td.producto_uuid || null,
+            producto_nombre: td.producto_nombre || 'Producto',
+            categoria: td.categoria || 'General',
+            cantidad: parseFloat(td.cantidad) || 1,
+            costo_unitario: parseFloat(td.costo_unitario) || 0,
+            precio_unitario: parseFloat(td.precio_unitario) || 0,
+            eliminado: td.eliminado ? 1 : 0
+          });
+          syncedUuids.traslado_detalles.push(td.uuid);
+          totalProcesados++;
+        } catch (eTd) {
+          console.warn('Sync push traslado_detalle error:', eTd.message);
+          syncErrors.push({ table: 'traslado_detalles', uuid: td.uuid, error: eTd.message });
+        }
+      }
+    }
+
     // Registro de log de sincronización
     try {
       await connection.query(
@@ -754,6 +867,98 @@ export async function pullSync(req, res, next) {
       console.warn('Sync pagos_proveedores pull warning:', ePP.message);
     }
 
+    // 11. Almacenes (aislamiento estricto por cuenta_id = ?)
+    let almacenes = [];
+    try {
+      const resAlm = await selectTenantRows('Almacenes', cuentaId, sinceSql, '', 'ORDER BY es_principal DESC, id ASC');
+      almacenes = resAlm.map((a) => ({
+        id: a.id,
+        uuid: a.uuid,
+        codigo: a.codigo || '',
+        nombre: a.nombre || '',
+        tipo: a.tipo || 'sucursal',
+        direccion: a.direccion || '',
+        telefono: a.telefono || '',
+        responsable: a.responsable || '',
+        notas: a.notas || '',
+        es_principal: Number(a.es_principal) === 1 ? 1 : 0,
+        activo: Number(a.activo ?? 1) === 1 ? 1 : 0,
+        fecha_creacion: a.fecha_creacion || '',
+        eliminado: Number(a.eliminado) === 1 ? 1 : 0,
+        updated_at: a.updated_at || serverTime
+      }));
+    } catch (eAlm) {
+      console.warn('Sync almacenes pull warning:', eAlm.message);
+    }
+
+    // 12. Inventario por Almacén
+    let inventario_almacen = [];
+    try {
+      const resInv = await selectTenantRows('InventarioAlmacen', cuentaId, sinceSql);
+      inventario_almacen = resInv.map((inv) => ({
+        id: inv.id,
+        uuid: inv.uuid,
+        almacen_uuid: inv.almacen_uuid,
+        producto_uuid: inv.producto_uuid,
+        cantidad: Number(inv.cantidad) || 0,
+        minimo: Number(inv.minimo) || 5,
+        maximo: Number(inv.maximo) || 0,
+        eliminado: Number(inv.eliminado) === 1 ? 1 : 0,
+        updated_at: inv.updated_at || serverTime
+      }));
+    } catch (eInv) {
+      console.warn('Sync inventario_almacen pull warning:', eInv.message);
+    }
+
+    // 13. Traslados
+    let traslados = [];
+    try {
+      const resTr = await selectTenantRows('Traslados', cuentaId, sinceSql, '', 'ORDER BY id DESC');
+      traslados = resTr.map((tr) => ({
+        id: tr.id,
+        uuid: tr.uuid,
+        codigo: tr.codigo || '',
+        fecha: tr.fecha || '',
+        almacen_origen_uuid: tr.almacen_origen_uuid,
+        almacen_origen_nombre: tr.almacen_origen_nombre || '',
+        almacen_destino_uuid: tr.almacen_destino_uuid,
+        almacen_destino_nombre: tr.almacen_destino_nombre || '',
+        estado: tr.estado || 'completado',
+        responsable: tr.responsable || '',
+        observacion: tr.observacion || '',
+        total_unidades: Number(tr.total_unidades) || 0,
+        valor_costo_usd: Number(tr.valor_costo_usd) || 0,
+        valor_venta_usd: Number(tr.valor_venta_usd) || 0,
+        fecha_recepcion: tr.fecha_recepcion || null,
+        fecha_anulacion: tr.fecha_anulacion || null,
+        eliminado: Number(tr.eliminado) === 1 ? 1 : 0,
+        updated_at: tr.updated_at || serverTime
+      }));
+    } catch (eTr) {
+      console.warn('Sync traslados pull warning:', eTr.message);
+    }
+
+    // 14. Traslado Detalles
+    let traslado_detalles = [];
+    try {
+      const resTd = await selectTenantRows('TrasladoDetalles', cuentaId, sinceSql);
+      traslado_detalles = resTd.map((td) => ({
+        id: td.id,
+        uuid: td.uuid,
+        traslado_uuid: td.traslado_uuid,
+        producto_uuid: td.producto_uuid || null,
+        producto_nombre: td.producto_nombre || 'Producto',
+        categoria: td.categoria || 'General',
+        cantidad: Number(td.cantidad) || 0,
+        costo_unitario: Number(td.costo_unitario) || 0,
+        precio_unitario: Number(td.precio_unitario) || 0,
+        eliminado: Number(td.eliminado) === 1 ? 1 : 0,
+        updated_at: td.updated_at || serverTime
+      }));
+    } catch (eTd) {
+      console.warn('Sync traslado_detalles pull warning:', eTd.message);
+    }
+
     const totalNovedades =
       categorias.length +
       clientes.length +
@@ -764,7 +969,11 @@ export async function pullSync(req, res, next) {
       compras.length +
       compra_detalles.length +
       abonos_clientes.length +
-      pagos_proveedores.length;
+      pagos_proveedores.length +
+      almacenes.length +
+      inventario_almacen.length +
+      traslados.length +
+      traslado_detalles.length;
 
     res.json({
       success: true,
@@ -781,7 +990,11 @@ export async function pullSync(req, res, next) {
         compras,
         compra_detalles,
         abonos_clientes,
-        pagos_proveedores
+        pagos_proveedores,
+        almacenes,
+        inventario_almacen,
+        traslados,
+        traslado_detalles
       }
     });
   } catch (error) {
