@@ -460,6 +460,39 @@ export async function initDatabaseTables() {
           INDEX \`idx_usuarioslocal_almacen\` (\`cuenta_id\`, \`almacen_uuid\`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `
+    },
+    {
+      name: 'GastosOperativos',
+      sql: `
+        CREATE TABLE IF NOT EXISTS \`GastosOperativos\` (
+          \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+          \`cuenta_id\` INT NOT NULL DEFAULT 1,
+          \`uuid\` VARCHAR(36) NOT NULL,
+          \`codigo\` VARCHAR(30) DEFAULT NULL,
+          \`concepto\` VARCHAR(200) NOT NULL,
+          \`categoria\` VARCHAR(60) NOT NULL DEFAULT 'Otros',
+          \`monto_usd\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`metodo_pago\` VARCHAR(80) DEFAULT 'Efectivo Divisas',
+          \`almacen_uuid\` VARCHAR(36) DEFAULT NULL,
+          \`almacen_nombre\` VARCHAR(150) DEFAULT '',
+          \`fecha\` VARCHAR(50) DEFAULT NULL,
+          \`estado\` VARCHAR(30) NOT NULL DEFAULT 'pagado',
+          \`es_recurrente\` TINYINT(1) NOT NULL DEFAULT 0,
+          \`frecuencia\` VARCHAR(30) DEFAULT NULL,
+          \`fecha_vencimiento\` VARCHAR(50) DEFAULT NULL,
+          \`comprobante_nombre\` VARCHAR(200) DEFAULT NULL,
+          \`comprobante_tipo\` VARCHAR(80) DEFAULT NULL,
+          \`comprobante_data\` LONGTEXT DEFAULT NULL,
+          \`notas\` TEXT DEFAULT NULL,
+          \`eliminado\` TINYINT(1) NOT NULL DEFAULT 0,
+          \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY \`uq_gastosoperativos_cuenta_uuid\` (\`cuenta_id\`, \`uuid\`),
+          INDEX \`idx_gastosoperativos_cuenta\` (\`cuenta_id\`),
+          INDEX \`idx_gastosoperativos_estado\` (\`cuenta_id\`, \`estado\`),
+          INDEX \`idx_gastosoperativos_vencimiento\` (\`cuenta_id\`, \`fecha_vencimiento\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `
     }
   ];
 
