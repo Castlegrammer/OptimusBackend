@@ -72,11 +72,11 @@ export async function getVentas(req, res, next) {
 
     let filtered = rows.filter(r => (r.eliminado != 1 && r.Eliminado != 1));
 
-    // Consultar detalles de venta SOLO del usuario autenticado
+    // Consultar detalles de venta SOLO del usuario autenticado (activos, sin recorte prematuro)
     let allDetalles = [];
     try {
       const [detRows] = await pool.query(
-        `SELECT * FROM \`${detallesInfo.tableName}\` WHERE cuenta_id = ? ORDER BY 1 DESC LIMIT 1500`,
+        `SELECT * FROM \`${detallesInfo.tableName}\` WHERE cuenta_id = ? AND (eliminado = 0 OR eliminado IS NULL) ORDER BY 1 DESC LIMIT 10000`,
         [cuentaId]
       );
       allDetalles = detRows;
@@ -85,13 +85,14 @@ export async function getVentas(req, res, next) {
     // Mapear cada venta con sus valores numéricos exactos y sus productos
     const mappedSales = filtered.map(v => {
       const saleId = v.id ?? v.IDVenta ?? v.ID ?? v.Id;
-      const saleUuid = v.uuid ?? v.UUID;
+      const saleUuid = String(v.uuid ?? v.UUID ?? '').trim();
+      const saleUuidNorm = saleUuid.toLowerCase();
 
-      // Buscar detalles de esta venta por ID o UUID
+      // Buscar detalles de esta venta por UUID o ID (insensible a mayúsculas/espacios)
       const vDetails = allDetalles.filter(d => {
-        const dVentaUuid = d.venta_uuid ?? d.VentaUUID;
+        const dVentaUuid = String(d.venta_uuid ?? d.VentaUUID ?? '').trim().toLowerCase();
         const dVentaId = d.venta_id ?? d.IDVenta ?? d.id_venta;
-        return (saleUuid && dVentaUuid === saleUuid) || (saleId && String(dVentaId) === String(saleId));
+        return (saleUuidNorm && dVentaUuid && dVentaUuid === saleUuidNorm) || (saleId && dVentaId !== null && dVentaId !== undefined && String(dVentaId) === String(saleId));
       });
 
       const detalles = vDetails.map(d => ({

@@ -98,6 +98,17 @@ export const syncVentaSchema = z.object({
   fecha: safeString(''),
   total: numericField(0),
   inicial: numericField(0).optional(),
+  metodo_pago: nullableString().optional(),
+  almacen_uuid: nullableString().optional(),
+  almacen_nombre: safeString('').optional(),
+  vendedor_uuid: nullableString().optional(),
+  vendedor_nombre: safeString('').optional(),
+  concepto: safeString('').optional(),
+  subtotal: numericField(0).optional(),
+  iva_monto: numericField(0).optional(),
+  igtf_monto: numericField(0).optional(),
+  iva_pct: numericField(0).optional(),
+  igtf_pct: numericField(0).optional(),
   eliminado: booleanFlag(0).optional(),
   updated_at: nullableString().optional()
 });
@@ -228,6 +239,27 @@ export const syncTrasladoDetalleSchema = z.object({
   updated_at: nullableString().optional()
 });
 
+// 15. Ajustes de Inventario (Kardex: stock inicial, ajustes manuales, mermas)
+export const syncAjusteInventarioSchema = z.object({
+  uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del ajuste es requerido'),
+  codigo: safeString('').optional(),
+  fecha: safeString('').optional(),
+  almacen_uuid: nullableString().optional(),
+  almacen_nombre: safeString('Principal').optional(),
+  producto_uuid: nullableString().optional(),
+  producto_nombre: safeString('Producto').optional(),
+  tipo: safeString('ajuste_manual').optional(),
+  cantidad_anterior: numericField(0).optional(),
+  cantidad_nueva: numericField(0).optional(),
+  diferencia: numericField(0).optional(),
+  motivo: safeString('').optional(),
+  responsable: safeString('').optional(),
+  costo_unitario: numericField(0).optional(),
+  impacto_costo_usd: numericField(0).optional(),
+  eliminado: booleanFlag(0).optional(),
+  updated_at: nullableString().optional()
+});
+
 // Payload completo de Push Sync
 export const pushSyncPayloadSchema = z.object({
   dispositivo_id: safeString('android-app').optional(),
@@ -244,7 +276,8 @@ export const pushSyncPayloadSchema = z.object({
   almacenes: z.array(syncAlmacenSchema).default([]),
   inventario_almacen: z.array(syncInventarioAlmacenSchema).default([]),
   traslados: z.array(syncTrasladoSchema).default([]),
-  traslado_detalles: z.array(syncTrasladoDetalleSchema).default([])
+  traslado_detalles: z.array(syncTrasladoDetalleSchema).default([]),
+  ajustes_inventario: z.array(syncAjusteInventarioSchema).default([])
 });
 
 // Query params de Pull Sync

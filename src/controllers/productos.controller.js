@@ -200,6 +200,39 @@ export async function createProducto(req, res, next) {
     const sql = `INSERT INTO \`${tableName}\` (${insertCols.join(', ')}) VALUES (${placeholders.join(', ')})`;
     const [result] = await pool.query(sql, insertVals);
 
+    // Registrar movimiento de alta / stock inicial en AjustesInventario para trazabilidad en Kardex (Web y Móvil)
+    try {
+      const qtyIni = parseFloat(data.cantidad) || 0;
+      const costIni = parseFloat(data.costo) || 0;
+      const ajUuid = uuidv4();
+      const ajCod = `INI-${ajUuid.slice(0, 6).toUpperCase()}`;
+      const fechaHoy = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const motivoIni = qtyIni > 0 ? 'Creación de producto (Stock inicial)' : 'Creación de producto (Sin stock inicial)';
+      await pool.query(
+        `INSERT INTO AjustesInventario
+          (cuenta_id, uuid, codigo, fecha, almacen_uuid, almacen_nombre, producto_uuid, producto_nombre, tipo, cantidad_anterior, cantidad_nueva, diferencia, motivo, responsable, costo_unitario, impacto_costo_usd, eliminado)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'stock_inicial', 0, ?, ?, ?, ?, ?, ?, 0)`,
+        [
+          cuentaId,
+          ajUuid,
+          ajCod,
+          fechaHoy,
+          req.user?.almacen_uuid || null,
+          req.user?.almacen_nombre || 'Principal',
+          prodUuid,
+          String(data.nombre || 'Producto').trim(),
+          qtyIni,
+          qtyIni,
+          motivoIni,
+          req.user?.nombre || 'Administrador',
+          costIni,
+          Math.abs(qtyIni) * costIni
+        ]
+      );
+    } catch (eAj) {
+      console.warn('Aviso registrando stock_inicial en Kardex:', eAj.message);
+    }
+
     res.status(201).json({
       success: true,
       message: 'Producto creado exitosamente',

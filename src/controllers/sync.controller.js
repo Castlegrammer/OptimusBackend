@@ -163,7 +163,8 @@ export async function pushSync(req, res, next) {
       almacenes = [],
       inventario_almacen = [],
       traslados = [],
-      traslado_detalles = []
+      traslado_detalles = [],
+      ajustes_inventario = []
     } = req.body;
 
     let totalProcesados = 0;
@@ -182,7 +183,8 @@ export async function pushSync(req, res, next) {
       almacenes: [],
       inventario_almacen: [],
       traslados: [],
-      traslado_detalles: []
+      traslado_detalles: [],
+      ajustes_inventario: []
     };
 
     // 1. Categorías
@@ -338,6 +340,12 @@ export async function pushSync(req, res, next) {
               fecha: v.fecha || '',
               total: parseFloat(v.total) || 0,
               inicial: parseFloat(v.inicial !== undefined ? v.inicial : v.total) || 0,
+              metodo_pago: v.metodo_pago || null,
+              almacen_uuid: v.almacen_uuid || (req.user?.es_subusuario ? (req.user.almacen_uuid || null) : null),
+              almacen_nombre: v.almacen_nombre || (req.user?.es_subusuario ? (req.user.almacen_nombre || '') : ''),
+              vendedor_uuid: v.vendedor_uuid || (req.user?.es_subusuario ? (req.user.uuid || null) : null),
+              vendedor_nombre: v.vendedor_nombre || req.user?.nombre || '',
+              concepto: v.concepto || undefined,
               eliminado: v.eliminado ? 1 : 0
             },
             ['idventa']
@@ -354,8 +362,30 @@ export async function pushSync(req, res, next) {
     // 6. Venta Detalles
     if (venta_detalles.length > 0) {
       const vdetCols = await getTableColumns(connection, 'VentaDetalles');
+      const ventaIdByUuid = new Map();
+      const touchedVentaUuids = new Set();
+
       for (const vd of venta_detalles) {
         try {
+          let resolvedVentaId = null;
+          if (vd.venta_uuid) {
+            if (ventaIdByUuid.has(vd.venta_uuid)) {
+              resolvedVentaId = ventaIdByUuid.get(vd.venta_uuid);
+            } else {
+              try {
+                const [vRows] = await connection.query(
+                  'SELECT * FROM `Ventas` WHERE `uuid` = ? AND `cuenta_id` = ? LIMIT 1',
+                  [vd.venta_uuid, cuentaId]
+                );
+                if (vRows && vRows.length > 0) {
+                  resolvedVentaId = vRows[0].id ?? vRows[0].IDVenta ?? vRows[0].ID ?? null;
+                }
+              } catch (eLookup) {}
+              ventaIdByUuid.set(vd.venta_uuid, resolvedVentaId);
+            }
+            touchedVentaUuids.add(vd.venta_uuid);
+          }
+
           await upsertTenantRow(
             connection,
             'VentaDetalles',
@@ -364,6 +394,8 @@ export async function pushSync(req, res, next) {
             vd.uuid,
             {
               venta_uuid: vd.venta_uuid,
+              venta_id: resolvedVentaId,
+              idventa: resolvedVentaId,
               producto_uuid: vd.producto_uuid || null,
               producto: vd.producto || 'Producto',
               nombre: vd.producto || 'Producto',
@@ -381,6 +413,25 @@ export async function pushSync(req, res, next) {
           console.warn('Sync push venta detalle error:', eVD.message);
           syncErrors.push({ table: 'venta_detalles', uuid: vd.uuid, error: eVD.message });
         }
+      }
+
+      // Actualizar concepto resumen en Ventas si quedó vacío o genérico ("Venta Mostrador")
+      for (const vUuid of touchedVentaUuids) {
+        try {
+          const [detList] = await connection.query(
+            'SELECT * FROM `VentaDetalles` WHERE `venta_uuid` = ? AND `cuenta_id` = ? AND (eliminado = 0 OR eliminado IS NULL)',
+            [vUuid, cuentaId]
+          );
+          if (detList && detList.length > 0) {
+            const resumen = detList
+              .map((d) => `${Number(d.cantidad ?? d.Cantidad ?? 1)}x ${d.producto || d.Producto || d.nombre || 'Producto'}`)
+              .join(', ');
+            await connection.query(
+              'UPDATE `Ventas` SET `concepto` = ? WHERE `uuid` = ? AND `cuenta_id` = ? AND (`concepto` IS NULL OR `concepto` = "" OR LOWER(`concepto`) IN ("venta mostrador", "venta en mostrador"))',
+              [resumen, vUuid, cuentaId]
+            );
+          }
+        } catch (eConc) {}
       }
     }
 
@@ -616,6 +667,37 @@ export async function pushSync(req, res, next) {
       }
     }
 
+    // 15. Ajustes de Inventario (Kardex: stock inicial, ajustes manuales, mermas)
+    if (ajustes_inventario.length > 0) {
+      const ajCols = await getTableColumns(connection, 'AjustesInventario');
+      for (const aj of ajustes_inventario) {
+        try {
+          await upsertTenantRow(connection, 'AjustesInventario', ajCols, cuentaId, aj.uuid, {
+            codigo: aj.codigo || `AJ-${String(aj.uuid).slice(0, 6).toUpperCase()}`,
+            fecha: aj.fecha || '',
+            almacen_uuid: aj.almacen_uuid || null,
+            almacen_nombre: aj.almacen_nombre || 'Principal',
+            producto_uuid: aj.producto_uuid || null,
+            producto_nombre: aj.producto_nombre || 'Producto',
+            tipo: aj.tipo || 'ajuste_manual',
+            cantidad_anterior: parseFloat(aj.cantidad_anterior) || 0,
+            cantidad_nueva: parseFloat(aj.cantidad_nueva) || 0,
+            diferencia: parseFloat(aj.diferencia) || 0,
+            motivo: aj.motivo || '',
+            responsable: aj.responsable || req.user?.nombre || '',
+            costo_unitario: parseFloat(aj.costo_unitario) || 0,
+            impacto_costo_usd: parseFloat(aj.impacto_costo_usd) || 0,
+            eliminado: aj.eliminado ? 1 : 0
+          });
+          syncedUuids.ajustes_inventario.push(aj.uuid);
+          totalProcesados++;
+        } catch (eAj) {
+          console.warn('Sync push ajuste_inventario error:', eAj.message);
+          syncErrors.push({ table: 'ajustes_inventario', uuid: aj.uuid, error: eAj.message });
+        }
+      }
+    }
+
     // Registro de log de sincronización
     try {
       await connection.query(
@@ -751,18 +833,38 @@ export async function pullSync(req, res, next) {
 
     // 5. Ventas (aislamiento estricto por cuenta_id = ?)
     let ventas = [];
+    const ventaUuidById = new Map();
     try {
       const resV = await selectTenantRows('Ventas', cuentaId, sinceSql);
-      ventas = resV.map((v) => ({
-        uuid: v.uuid || `VNT-${v.id || v.IDVenta || v.ID}`,
-        cliente: v.cliente || v.Cliente || '',
-        cliente_uuid: v.cliente_uuid || null,
-        fecha: v.fecha || v.Fecha || '',
-        total: v.total ?? v.Total ?? 0,
-        inicial: v.inicial ?? v.Inicial ?? 0,
-        eliminado: (v.eliminado == 1 || v.Eliminado == 1) ? 1 : 0,
-        updated_at: v.updated_at || serverTime
-      }));
+      ventas = resV.map((v) => {
+        const vId = v.id ?? v.IDVenta ?? v.ID ?? null;
+        const vUuid = v.uuid || `VNT-${vId}`;
+        if (vId !== null && vId !== undefined) {
+          ventaUuidById.set(String(vId), vUuid);
+        }
+        return {
+          id: vId,
+          uuid: vUuid,
+          cliente: v.cliente || v.Cliente || '',
+          cliente_uuid: v.cliente_uuid || null,
+          fecha: v.fecha || v.Fecha || '',
+          total: v.total ?? v.Total ?? 0,
+          inicial: v.inicial ?? v.Inicial ?? 0,
+          metodo_pago: v.metodo_pago ?? null,
+          almacen_uuid: v.almacen_uuid ?? null,
+          almacen_nombre: v.almacen_nombre ?? '',
+          vendedor_uuid: v.vendedor_uuid ?? null,
+          vendedor_nombre: v.vendedor_nombre ?? '',
+          concepto: v.concepto || v.Concepto || '',
+          subtotal: v.subtotal ?? null,
+          iva_monto: v.iva_monto ?? null,
+          igtf_monto: v.igtf_monto ?? null,
+          iva_pct: v.iva_pct ?? null,
+          igtf_pct: v.igtf_pct ?? null,
+          eliminado: (v.eliminado == 1 || v.Eliminado == 1) ? 1 : 0,
+          updated_at: v.updated_at || serverTime
+        };
+      });
     } catch (eV) {
       console.warn('Sync ventas pull warning:', eV.message);
     }
@@ -771,18 +873,27 @@ export async function pullSync(req, res, next) {
     let venta_detalles = [];
     try {
       const resVD = await selectTenantRows('VentaDetalles', cuentaId, sinceSql);
-      venta_detalles = resVD.map((vd) => ({
-        uuid: vd.uuid || `VD-${vd.id || vd.ID}`,
-        venta_uuid: vd.venta_uuid || null,
-        producto_uuid: vd.producto_uuid || null,
-        producto: vd.producto || '',
-        cantidad: vd.cantidad || 0,
-        precio: vd.precio || 0,
-        total: vd.total || 0,
-        fecha: vd.fecha || '',
-        eliminado: (vd.eliminado == 1 || vd.Eliminado == 1) ? 1 : 0,
-        updated_at: vd.updated_at || serverTime
-      }));
+      venta_detalles = resVD.map((vd) => {
+        const vdId = vd.IDVentaDetalle ?? vd.id ?? vd.ID ?? null;
+        const vdVentaId = vd.venta_id ?? vd.IDVenta ?? vd.id_venta ?? null;
+        const resolvedVentaUuid =
+          vd.venta_uuid ||
+          vd.VentaUUID ||
+          (vdVentaId !== null && vdVentaId !== undefined ? (ventaUuidById.get(String(vdVentaId)) || `VNT-${vdVentaId}`) : null);
+        return {
+          id: vdId,
+          uuid: vd.uuid || `VD-${vdId}`,
+          venta_uuid: resolvedVentaUuid,
+          producto_uuid: vd.producto_uuid || vd.ProductoUUID || null,
+          producto: vd.Producto || vd.producto || vd.Nombre || vd.nombre || '',
+          cantidad: Number(vd.Cantidad ?? vd.cantidad ?? 0),
+          precio: Number(vd.Precio ?? vd.precio ?? 0),
+          total: Number(vd.Total ?? vd.total ?? 0),
+          fecha: vd.Fecha || vd.fecha || '',
+          eliminado: (vd.eliminado == 1 || vd.Eliminado == 1) ? 1 : 0,
+          updated_at: vd.updated_at || serverTime
+        };
+      });
     } catch (eVD) {
       console.warn('Sync venta_detalles pull warning:', eVD.message);
     }
@@ -959,6 +1070,34 @@ export async function pullSync(req, res, next) {
       console.warn('Sync traslado_detalles pull warning:', eTd.message);
     }
 
+    // 15. Ajustes de Inventario (Kardex)
+    let ajustes_inventario = [];
+    try {
+      const resAj = await selectTenantRows('AjustesInventario', cuentaId, sinceSql, '', 'ORDER BY id DESC');
+      ajustes_inventario = resAj.map((aj) => ({
+        id: aj.id,
+        uuid: aj.uuid,
+        codigo: aj.codigo || '',
+        fecha: aj.fecha || '',
+        almacen_uuid: aj.almacen_uuid || null,
+        almacen_nombre: aj.almacen_nombre || 'Principal',
+        producto_uuid: aj.producto_uuid || null,
+        producto_nombre: aj.producto_nombre || 'Producto',
+        tipo: aj.tipo || 'ajuste_manual',
+        cantidad_anterior: Number(aj.cantidad_anterior) || 0,
+        cantidad_nueva: Number(aj.cantidad_nueva) || 0,
+        diferencia: Number(aj.diferencia) || 0,
+        motivo: aj.motivo || '',
+        responsable: aj.responsable || '',
+        costo_unitario: Number(aj.costo_unitario) || 0,
+        impacto_costo_usd: Number(aj.impacto_costo_usd) || 0,
+        eliminado: Number(aj.eliminado) === 1 ? 1 : 0,
+        updated_at: aj.updated_at || serverTime
+      }));
+    } catch (eAj) {
+      console.warn('Sync ajustes_inventario pull warning:', eAj.message);
+    }
+
     const totalNovedades =
       categorias.length +
       clientes.length +
@@ -973,7 +1112,8 @@ export async function pullSync(req, res, next) {
       almacenes.length +
       inventario_almacen.length +
       traslados.length +
-      traslado_detalles.length;
+      traslado_detalles.length +
+      ajustes_inventario.length;
 
     res.json({
       success: true,
@@ -994,7 +1134,8 @@ export async function pullSync(req, res, next) {
         almacenes,
         inventario_almacen,
         traslados,
-        traslado_detalles
+        traslado_detalles,
+        ajustes_inventario
       }
     });
   } catch (error) {
