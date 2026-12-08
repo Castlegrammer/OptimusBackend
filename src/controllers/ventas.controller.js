@@ -88,11 +88,14 @@ export async function getVentas(req, res, next) {
       const saleUuid = String(v.uuid ?? v.UUID ?? '').trim();
       const saleUuidNorm = saleUuid.toLowerCase();
 
-      // Buscar detalles de esta venta por UUID o ID (insensible a mayúsculas/espacios)
+      // Buscar detalles de esta venta: si el detalle tiene venta_uuid, exigir coincidencia exacta por UUID (nunca cruzar con otra venta por ID numérico)
       const vDetails = allDetalles.filter(d => {
         const dVentaUuid = String(d.venta_uuid ?? d.VentaUUID ?? '').trim().toLowerCase();
+        if (dVentaUuid && saleUuidNorm) {
+          return dVentaUuid === saleUuidNorm;
+        }
         const dVentaId = d.venta_id ?? d.IDVenta ?? d.id_venta;
-        return (saleUuidNorm && dVentaUuid && dVentaUuid === saleUuidNorm) || (saleId && dVentaId !== null && dVentaId !== undefined && String(dVentaId) === String(saleId));
+        return Boolean(saleId && dVentaId !== null && dVentaId !== undefined && String(dVentaId) === String(saleId));
       });
 
       const detalles = vDetails.map(d => ({
@@ -105,7 +108,9 @@ export async function getVentas(req, res, next) {
 
       // Extraer totales en USD y Bolívares
       const totalUsd = Number(v.total ?? v.Total ?? v.monto ?? v.Monto ?? v.total_usd ?? v.TotalUSD ?? v.dolares ?? 0);
-      const totalBs = Number(v.total_bs ?? v.TotalBs ?? v.bolivares ?? v.Bolivares ?? v.monto_bs ?? 0);
+      const tasaBcvVal = Number(v.tasa ?? v.Tasa ?? v.tasa_bcv ?? 0);
+      const rawTotalBs = Number(v.total_bs ?? v.TotalBs ?? v.bolivares ?? v.Bolivares ?? v.monto_bs ?? 0);
+      const totalBs = rawTotalBs > 0 ? rawTotalBs : (tasaBcvVal > 0 ? Number((totalUsd * tasaBcvVal).toFixed(2)) : 0);
 
       const productosSummary = detalles.length > 0 
         ? detalles.map(d => `${d.cantidad}x ${d.producto}`).join(', ')

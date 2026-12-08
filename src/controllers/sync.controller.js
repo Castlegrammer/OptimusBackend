@@ -328,6 +328,9 @@ export async function pushSync(req, res, next) {
       const ventaCols = await getTableColumns(connection, 'Ventas');
       for (const v of ventas) {
         try {
+          const totalNumV = parseFloat(v.total) || 0;
+          const tasaBcvV = parseFloat(v.tasa_bcv) || 0;
+          const totalBsV = parseFloat(v.total_bs) || (tasaBcvV > 0 ? Number((totalNumV * tasaBcvV).toFixed(2)) : 0);
           await upsertTenantRow(
             connection,
             'Ventas',
@@ -338,9 +341,12 @@ export async function pushSync(req, res, next) {
               cliente: v.cliente || 'Consumidor Final',
               cliente_uuid: v.cliente_uuid || null,
               fecha: v.fecha || '',
-              total: parseFloat(v.total) || 0,
+              total: totalNumV,
+              total_usd: parseFloat(v.total_usd) || totalNumV,
+              total_bs: totalBsV,
+              tasa_bcv: tasaBcvV,
               inicial: parseFloat(v.inicial !== undefined ? v.inicial : v.total) || 0,
-              metodo_pago: v.metodo_pago || null,
+              metodo_pago: v.metodo_pago ? String(v.metodo_pago).trim() : undefined,
               almacen_uuid: v.almacen_uuid || (req.user?.es_subusuario ? (req.user.almacen_uuid || null) : null),
               almacen_nombre: v.almacen_nombre || (req.user?.es_subusuario ? (req.user.almacen_nombre || '') : ''),
               vendedor_uuid: v.vendedor_uuid || (req.user?.es_subusuario ? (req.user.uuid || null) : null),
@@ -849,6 +855,9 @@ export async function pullSync(req, res, next) {
           cliente_uuid: v.cliente_uuid || null,
           fecha: v.fecha || v.Fecha || '',
           total: v.total ?? v.Total ?? 0,
+          total_usd: v.total_usd ?? v.total ?? v.Total ?? 0,
+          total_bs: v.total_bs ?? v.TotalBs ?? 0,
+          tasa_bcv: v.tasa_bcv ?? v.tasa ?? 0,
           inicial: v.inicial ?? v.Inicial ?? 0,
           metodo_pago: v.metodo_pago ?? null,
           almacen_uuid: v.almacen_uuid ?? null,
