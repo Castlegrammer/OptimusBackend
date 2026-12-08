@@ -132,6 +132,7 @@ export async function initDatabaseTables() {
   await ensureCol('Ventas', 'metodo_pago', 'VARCHAR(80) DEFAULT NULL');
   await ensureCol('Ventas', 'almacen_uuid', 'VARCHAR(36) DEFAULT NULL');
   await ensureCol('Ventas', 'almacen_nombre', 'VARCHAR(150) DEFAULT NULL');
+  await ensureCol('Ventas', 'vendedor_uuid', 'VARCHAR(36) DEFAULT NULL');
   await ensureCol('Ventas', 'vendedor_nombre', 'VARCHAR(150) DEFAULT NULL');
   await ensureCol('Ventas', 'concepto', 'TEXT DEFAULT NULL');
   await ensureCol('Ventas', 'eliminado', 'TINYINT(1) DEFAULT 0');
@@ -450,6 +451,8 @@ export async function initDatabaseTables() {
           \`rol\` VARCHAR(50) NOT NULL DEFAULT 'Cajero',
           \`almacen_uuid\` VARCHAR(36) DEFAULT NULL,
           \`almacen_nombre\` VARCHAR(150) DEFAULT '',
+          \`gana_comision\` TINYINT(1) NOT NULL DEFAULT 0,
+          \`porcentaje_comision\` DECIMAL(5,2) NOT NULL DEFAULT 0.00,
           \`activo\` TINYINT(1) NOT NULL DEFAULT 1,
           \`eliminado\` TINYINT(1) NOT NULL DEFAULT 0,
           \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -504,6 +507,10 @@ export async function initDatabaseTables() {
       reports.push(`${tbl.name} error: ${e.message}`);
     }
   }
+
+  // Asegurar columnas nuevas en UsuariosLocal ya existentes
+  await ensureCol('UsuariosLocal', 'gana_comision', 'TINYINT(1) NOT NULL DEFAULT 0');
+  await ensureCol('UsuariosLocal', 'porcentaje_comision', 'DECIMAL(5,2) NOT NULL DEFAULT 0.00');
 
   // 5. Si la tabla Cuenta está vacía, insertar cuenta Administrador inicial
   try {

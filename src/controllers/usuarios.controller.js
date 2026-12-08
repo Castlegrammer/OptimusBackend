@@ -18,6 +18,8 @@ function serializeUsuarioLocal(row) {
     rol: row.rol || 'Cajero',
     almacen_uuid: row.almacen_uuid || null,
     almacen_nombre: row.almacen_nombre || '',
+    gana_comision: Number(row.gana_comision || 0) === 1,
+    porcentaje_comision: Number(row.porcentaje_comision || 0),
     activo: Number(row.activo ?? 1) === 1,
     created_at: row.created_at || '',
     updated_at: row.updated_at || ''
@@ -64,7 +66,15 @@ export async function createUsuarioLocal(req, res, next) {
       });
     }
 
-    const { nombre, email, password, rol = 'Cajero', almacen_uuid = null } = req.body;
+    const {
+      nombre,
+      email,
+      password,
+      rol = 'Cajero',
+      almacen_uuid = null,
+      gana_comision = false,
+      porcentaje_comision = 0
+    } = req.body;
     if (!nombre || !String(nombre).trim()) {
       return res.status(400).json({ success: false, message: 'El nombre del usuario es obligatorio.' });
     }
@@ -111,11 +121,15 @@ export async function createUsuarioLocal(req, res, next) {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(String(password), salt);
     const newUuid = uuidv4();
+    const isComision = Boolean(gana_comision) ? 1 : 0;
+    const pctComision = isComision
+      ? Math.min(100, Math.max(0, Number(porcentaje_comision) || 0))
+      : 0;
 
     const [result] = await pool.query(
       `INSERT INTO UsuariosLocal
-        (cuenta_id, uuid, nombre, email, password_hash, rol, almacen_uuid, almacen_nombre, activo, eliminado)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
+        (cuenta_id, uuid, nombre, email, password_hash, rol, almacen_uuid, almacen_nombre, gana_comision, porcentaje_comision, activo, eliminado)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
       [
         cuentaId,
         newUuid,
@@ -124,7 +138,9 @@ export async function createUsuarioLocal(req, res, next) {
         passwordHash,
         String(rol || 'Cajero').trim(),
         whRows[0].uuid,
-        whRows[0].nombre
+        whRows[0].nombre,
+        isComision,
+        Number(pctComision.toFixed(2))
       ]
     );
 
@@ -168,6 +184,11 @@ export async function updateUsuarioLocal(req, res, next) {
     const nextNombre = req.body.nombre !== undefined ? String(req.body.nombre).trim() : current.nombre;
     const nextRol = req.body.rol !== undefined ? String(req.body.rol).trim() : current.rol;
     const nextActivo = req.body.activo !== undefined ? (req.body.activo ? 1 : 0) : current.activo;
+    const nextGanaComision = req.body.gana_comision !== undefined ? (req.body.gana_comision ? 1 : 0) : Number(current.gana_comision || 0);
+    const rawPct = req.body.porcentaje_comision !== undefined ? Number(req.body.porcentaje_comision) : Number(current.porcentaje_comision || 0);
+    const nextPorcentaje = nextGanaComision === 1
+      ? Number(Math.min(100, Math.max(0, Number.isNaN(rawPct) ? 0 : rawPct)).toFixed(2))
+      : 0;
     let nextAlmacenUuid = req.body.almacen_uuid !== undefined ? req.body.almacen_uuid : current.almacen_uuid;
     let nextAlmacenNombre = current.almacen_nombre;
 
@@ -187,16 +208,16 @@ export async function updateUsuarioLocal(req, res, next) {
       const passwordHash = await bcrypt.hash(String(req.body.password), salt);
       await pool.query(
         `UPDATE UsuariosLocal
-         SET nombre = ?, rol = ?, almacen_uuid = ?, almacen_nombre = ?, activo = ?, password_hash = ?
+         SET nombre = ?, rol = ?, almacen_uuid = ?, almacen_nombre = ?, gana_comision = ?, porcentaje_comision = ?, activo = ?, password_hash = ?
          WHERE uuid = ? AND cuenta_id = ?`,
-        [nextNombre, nextRol, nextAlmacenUuid, nextAlmacenNombre, nextActivo, passwordHash, uuid, cuentaId]
+        [nextNombre, nextRol, nextAlmacenUuid, nextAlmacenNombre, nextGanaComision, nextPorcentaje, nextActivo, passwordHash, uuid, cuentaId]
       );
     } else {
       await pool.query(
         `UPDATE UsuariosLocal
-         SET nombre = ?, rol = ?, almacen_uuid = ?, almacen_nombre = ?, activo = ?
+         SET nombre = ?, rol = ?, almacen_uuid = ?, almacen_nombre = ?, gana_comision = ?, porcentaje_comision = ?, activo = ?
          WHERE uuid = ? AND cuenta_id = ?`,
-        [nextNombre, nextRol, nextAlmacenUuid, nextAlmacenNombre, nextActivo, uuid, cuentaId]
+        [nextNombre, nextRol, nextAlmacenUuid, nextAlmacenNombre, nextGanaComision, nextPorcentaje, nextActivo, uuid, cuentaId]
       );
     }
 
