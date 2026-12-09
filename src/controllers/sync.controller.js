@@ -353,6 +353,11 @@ export async function pushSync(req, res, next) {
               vendedor_uuid: v.vendedor_uuid || (req.user?.es_subusuario ? (req.user.uuid || null) : null),
               vendedor_nombre: v.vendedor_nombre || req.user?.nombre || '',
               concepto: v.concepto || undefined,
+              subtotal: v.subtotal !== undefined ? (parseFloat(v.subtotal) || 0) : undefined,
+              iva_monto: v.iva_monto !== undefined ? (parseFloat(v.iva_monto) || 0) : undefined,
+              igtf_monto: v.igtf_monto !== undefined ? (parseFloat(v.igtf_monto) || 0) : undefined,
+              iva_pct: v.iva_pct !== undefined ? (parseFloat(v.iva_pct) || 0) : undefined,
+              igtf_pct: v.igtf_pct !== undefined ? (parseFloat(v.igtf_pct) || 0) : undefined,
               eliminado: v.eliminado ? 1 : 0
             },
             ['idventa']

@@ -12,7 +12,24 @@ async function getVentasTableInfo() {
     try {
       const [cols] = await pool.query(`SHOW COLUMNS FROM \`${table}\``);
       if (cols && cols.length > 0) {
-        ventasTableCache = { tableName: table, columns: cols.map(c => c.Field) };
+        const colNames = cols.map(c => c.Field);
+        const lowerSet = new Set(colNames.map(c => c.toLowerCase()));
+        const taxCols = [
+          ['subtotal', 'DECIMAL(12, 2) DEFAULT NULL'],
+          ['iva_monto', 'DECIMAL(12, 2) DEFAULT NULL'],
+          ['igtf_monto', 'DECIMAL(12, 2) DEFAULT NULL'],
+          ['iva_pct', 'DECIMAL(6, 2) DEFAULT NULL'],
+          ['igtf_pct', 'DECIMAL(6, 2) DEFAULT NULL'],
+        ];
+        for (const [colName, colDef] of taxCols) {
+          if (!lowerSet.has(colName)) {
+            try {
+              await pool.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${colName}\` ${colDef}`);
+              colNames.push(colName);
+            } catch (eAlt) {}
+          }
+        }
+        ventasTableCache = { tableName: table, columns: colNames };
         return ventasTableCache;
       }
     } catch (e) {}
@@ -139,6 +156,11 @@ export async function getVentas(req, res, next) {
         productos_resumen: productosSummary,
         total_cantidad: totalCantidad,
         detalles: detalles,
+        subtotal: v.subtotal !== undefined && v.subtotal !== null ? Number(v.subtotal) : null,
+        iva_monto: v.iva_monto !== undefined && v.iva_monto !== null ? Number(v.iva_monto) : null,
+        igtf_monto: v.igtf_monto !== undefined && v.igtf_monto !== null ? Number(v.igtf_monto) : null,
+        iva_pct: v.iva_pct !== undefined && v.iva_pct !== null ? Number(v.iva_pct) : null,
+        igtf_pct: v.igtf_pct !== undefined && v.igtf_pct !== null ? Number(v.igtf_pct) : null,
         updated_at: v.updated_at ?? v.created_at ?? ''
       };
     });
@@ -209,6 +231,11 @@ export async function getVentaById(req, res, next) {
         total_usd: totalUsd,
         total_bs: totalBs,
         metodo_pago: v.metodo_pago ?? v.MetodoPago ?? v.metodo ?? null,
+        subtotal: v.subtotal !== undefined && v.subtotal !== null ? Number(v.subtotal) : null,
+        iva_monto: v.iva_monto !== undefined && v.iva_monto !== null ? Number(v.iva_monto) : null,
+        igtf_monto: v.igtf_monto !== undefined && v.igtf_monto !== null ? Number(v.igtf_monto) : null,
+        iva_pct: v.iva_pct !== undefined && v.iva_pct !== null ? Number(v.iva_pct) : null,
+        igtf_pct: v.igtf_pct !== undefined && v.igtf_pct !== null ? Number(v.igtf_pct) : null,
         detalles
       }
     });
@@ -239,6 +266,11 @@ export async function createVenta(req, res, next) {
       tasa_bcv,
       inicial = 0,
       metodo_pago = null,
+      subtotal = null,
+      iva_monto = null,
+      igtf_monto = null,
+      iva_pct = null,
+      igtf_pct = null,
       detalles = [] 
     } = req.body;
 
@@ -281,6 +313,11 @@ export async function createVenta(req, res, next) {
       concepto: productosTexto,
       descripcion: productosTexto,
       productos: productosTexto,
+      subtotal: subtotal !== null && subtotal !== undefined ? (parseFloat(subtotal) || 0) : null,
+      iva_monto: iva_monto !== null && iva_monto !== undefined ? (parseFloat(iva_monto) || 0) : null,
+      igtf_monto: igtf_monto !== null && igtf_monto !== undefined ? (parseFloat(igtf_monto) || 0) : null,
+      iva_pct: iva_pct !== null && iva_pct !== undefined ? (parseFloat(iva_pct) || 0) : null,
+      igtf_pct: igtf_pct !== null && igtf_pct !== undefined ? (parseFloat(igtf_pct) || 0) : null,
       eliminado: 0
     };
 
