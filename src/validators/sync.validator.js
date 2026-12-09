@@ -86,6 +86,7 @@ export const syncProductoSchema = z.object({
   minimo: numericField(0).optional(),
   fecha_vencimiento: safeString('').optional(),
   foto: nullableString().optional(),
+  exento_iva: booleanFlag(0).optional(),
   eliminado: booleanFlag(0).optional(),
   updated_at: nullableString().optional()
 });

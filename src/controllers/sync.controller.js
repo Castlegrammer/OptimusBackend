@@ -310,6 +310,7 @@ export async function pushSync(req, res, next) {
               minimo: parseFloat(prod.minimo) || 0,
               fecha_vencimiento: prod.fecha_vencimiento || '',
               foto: prod.foto || null,
+              exento_iva: prod.exento_iva ? 1 : 0,
               eliminado: prod.eliminado ? 1 : 0
             },
             ['idproducto']
@@ -916,6 +917,7 @@ export async function pullSync(req, res, next) {
         minimo: p.minimo ?? p.Minimo ?? 5,
         fecha_vencimiento: p.fecha_vencimiento || p.FechaVencimiento || null,
         foto: p.foto || p.Foto || null,
+        exento_iva: (p.exento_iva == 1 || p.ExentoIva == 1) ? 1 : 0,
         eliminado: (p.eliminado == 1 || p.Eliminado == 1) ? 1 : 0,
         updated_at: p.updated_at || serverTime
       }));

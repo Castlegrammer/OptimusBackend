@@ -15,7 +15,14 @@ async function getProductosColumns() {
       const [cols] = await pool.query(`SHOW COLUMNS FROM \`${table}\``);
       if (cols && cols.length > 0) {
         productosTableName = table;
-        productosColsCache = cols.map(c => c.Field);
+        const colNames = cols.map(c => c.Field);
+        if (!colNames.some(c => c.toLowerCase() === 'exento_iva')) {
+          try {
+            await pool.query(`ALTER TABLE \`${table}\` ADD COLUMN \`exento_iva\` TINYINT(1) DEFAULT 0`);
+            colNames.push('exento_iva');
+          } catch (eAlt) {}
+        }
+        productosColsCache = colNames;
         return { tableName: productosTableName, columns: productosColsCache };
       }
     } catch (e) {}
@@ -48,6 +55,7 @@ function mapProductoRow(r, cuentaId) {
     minimo: Number(r.minimo ?? r.Minimo ?? 0),
     fecha_vencimiento: r.fecha_vencimiento ?? r.FechaVencimiento ?? '',
     foto: r.foto ?? r.Foto ?? null,
+    exento_iva: (r.exento_iva == 1 || r.ExentoIva == 1 || r.exento_iva === true) ? 1 : 0,
     cuenta_id: r.cuenta_id ?? r.IDCuenta ?? cuentaId,
     eliminado: (r.eliminado == 1 || r.Eliminado == 1) ? 1 : 0,
     updated_at: r.updated_at ?? r.created_at ?? ''
@@ -169,6 +177,7 @@ export async function createProducto(req, res, next) {
       minimo: parseFloat(data.minimo) || 0,
       fecha_vencimiento: data.fecha_vencimiento || '',
       foto: data.foto || null,
+      exento_iva: (data.exento_iva === true || Number(data.exento_iva) === 1) ? 1 : 0,
       eliminado: 0
     };
 
@@ -248,7 +257,8 @@ export async function createProducto(req, res, next) {
         costo: parseFloat(data.costo) || 0,
         precio: parseFloat(data.precio) || 0,
         cantidad: parseFloat(data.cantidad) || 0,
-        unidad: data.unidad || 'Unidad'
+        unidad: data.unidad || 'Unidad',
+        exento_iva: (data.exento_iva === true || Number(data.exento_iva) === 1) ? 1 : 0
       }
     });
   } catch (error) {
@@ -282,6 +292,9 @@ export async function updateProducto(req, res, next) {
     if (data.minimo !== undefined) candidateUpdates.minimo = parseFloat(data.minimo) || 0;
     if (data.fecha_vencimiento !== undefined) candidateUpdates.fecha_vencimiento = data.fecha_vencimiento;
     if (data.foto !== undefined) candidateUpdates.foto = data.foto;
+    if (data.exento_iva !== undefined) {
+      candidateUpdates.exento_iva = (data.exento_iva === true || Number(data.exento_iva) === 1) ? 1 : 0;
+    }
 
     const setClauses = [];
     const setVals = [];
