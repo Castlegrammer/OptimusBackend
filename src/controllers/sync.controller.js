@@ -463,6 +463,9 @@ export async function pushSync(req, res, next) {
               fecha: cFecha,
               total: cTotal,
               inicial: cInicial,
+              almacen_uuid: c.almacen_uuid || undefined,
+              almacen_nombre: c.almacen_nombre || undefined,
+              concepto: c.concepto || undefined,
               eliminado: c.eliminado ? 1 : 0
             },
             ['idcompra']
@@ -478,24 +481,88 @@ export async function pushSync(req, res, next) {
 
     // 8. Compra Detalles
     if (compra_detalles.length > 0) {
-      const cdetCols = await getTableColumns(connection, 'CompraDetalles');
+      let cdetTable = 'CompraDetalles';
+      let cdetCols = await getTableColumns(connection, 'CompraDetalles');
+      if (cdetCols.length === 0) {
+        const altCols = await getTableColumns(connection, 'compra_detalles');
+        if (altCols.length > 0) {
+          cdetTable = 'compra_detalles';
+          cdetCols = altCols;
+        }
+      }
+
+      const compraIdByUuid = new Map();
+      const compraUuidByIdPush = new Map();
+      const touchedCompraUuids = new Set();
+
       for (const cd of compra_detalles) {
         try {
+          let resolvedCompraUuid = (cd.compra_uuid || '').trim() || null;
+          let resolvedCompraId = null;
+
+          if (resolvedCompraUuid) {
+            if (compraIdByUuid.has(resolvedCompraUuid)) {
+              resolvedCompraId = compraIdByUuid.get(resolvedCompraUuid);
+            } else {
+              try {
+                const [cRows] = await connection.query(
+                  'SELECT * FROM `Compras` WHERE `uuid` = ? AND `cuenta_id` = ? LIMIT 1',
+                  [resolvedCompraUuid, cuentaId]
+                );
+                if (cRows && cRows.length > 0) {
+                  resolvedCompraId = cRows[0].id ?? cRows[0].IDCompra ?? cRows[0].ID ?? null;
+                }
+              } catch (eLookup) {}
+              compraIdByUuid.set(resolvedCompraUuid, resolvedCompraId);
+            }
+          } else if (cd.compra_id || cd.id_compra) {
+            const rawCid = String(cd.compra_id || cd.id_compra).trim();
+            if (compraUuidByIdPush.has(rawCid)) {
+              const cached = compraUuidByIdPush.get(rawCid);
+              resolvedCompraUuid = cached.uuid;
+              resolvedCompraId = cached.id;
+            } else {
+              try {
+                const numCid = /^\d+$/.test(rawCid) ? parseInt(rawCid, 10) : -1;
+                const [cRows] = await connection.query(
+                  'SELECT * FROM `Compras` WHERE (`IDCompra` = ? OR `id` = ? OR `uuid` = ?) AND `cuenta_id` = ? LIMIT 1',
+                  [numCid, numCid, rawCid, cuentaId]
+                );
+                if (cRows && cRows.length > 0) {
+                  resolvedCompraUuid = cRows[0].uuid || cRows[0].UUID || null;
+                  resolvedCompraId = cRows[0].id ?? cRows[0].IDCompra ?? cRows[0].ID ?? null;
+                }
+              } catch (eLookup2) {}
+              compraUuidByIdPush.set(rawCid, { uuid: resolvedCompraUuid, id: resolvedCompraId });
+            }
+          }
+
+          if (resolvedCompraUuid) {
+            touchedCompraUuids.add(resolvedCompraUuid);
+          }
+
+          const prodName = String(cd.producto || cd.nombre || '').trim() || 'Producto';
+          const qtyNum = parseFloat(cd.cantidad) || 1;
+          const unitCost = parseFloat(cd.precio || cd.costo) || 0;
+          const lineTotal = parseFloat(cd.total) || (qtyNum * unitCost);
+
           await upsertTenantRow(
             connection,
-            'CompraDetalles',
+            cdetTable,
             cdetCols,
             cuentaId,
             cd.uuid,
             {
-              compra_uuid: cd.compra_uuid,
+              compra_uuid: resolvedCompraUuid,
+              compra_id: resolvedCompraId,
+              idcompra: resolvedCompraId,
               producto_uuid: cd.producto_uuid || null,
-              producto: cd.producto || 'Producto',
-              nombre: cd.producto || 'Producto',
-              cantidad: parseFloat(cd.cantidad) || 1,
-              precio: parseFloat(cd.precio) || 0,
-              costo: parseFloat(cd.precio) || 0,
-              total: parseFloat(cd.total) || 0,
+              producto: prodName,
+              nombre: prodName,
+              cantidad: qtyNum,
+              precio: unitCost,
+              costo: unitCost,
+              total: lineTotal,
               fecha: cd.fecha || '',
               eliminado: cd.eliminado ? 1 : 0
             },
@@ -507,6 +574,25 @@ export async function pushSync(req, res, next) {
           console.warn('Sync push compra detalle error:', eCD.message);
           syncErrors.push({ table: 'compra_detalles', uuid: cd.uuid, error: eCD.message });
         }
+      }
+
+      // Actualizar concepto resumen en Compras si existe columna y quedó vacía
+      for (const cUuid of touchedCompraUuids) {
+        try {
+          const [detList] = await connection.query(
+            `SELECT * FROM \`${cdetTable}\` WHERE \`compra_uuid\` = ? AND \`cuenta_id\` = ? AND (eliminado = 0 OR eliminado IS NULL)`,
+            [cUuid, cuentaId]
+          );
+          if (detList && detList.length > 0) {
+            const resumen = detList
+              .map((d) => `${Number(d.cantidad ?? d.Cantidad ?? 1)}x ${d.producto || d.Producto || d.nombre || d.Nombre || 'Producto'}`)
+              .join(', ');
+            await connection.query(
+              'UPDATE `Compras` SET `concepto` = ? WHERE `uuid` = ? AND `cuenta_id` = ? AND (`concepto` IS NULL OR `concepto` = "")',
+              [resumen, cUuid, cuentaId]
+            );
+          }
+        } catch (eConc) {}
       }
     }
 
@@ -909,19 +995,28 @@ export async function pullSync(req, res, next) {
 
     // 7. Compras (aislamiento estricto por cuenta_id = ?)
     let compras = [];
+    const compraUuidById = new Map();
     try {
       const resC = await selectTenantRows('Compras', cuentaId, sinceSql, '', 'ORDER BY 1 DESC');
       compras = resC.map((c) => {
+        const cId = c.IDCompra ?? c.id ?? c.ID ?? null;
+        const cUuid = c.uuid || `COM-${cId || Date.now()}`;
+        if (cId !== null && cId !== undefined) {
+          compraUuidById.set(String(cId), cUuid);
+        }
         const totalNum = Number(c.Total ?? c.total ?? c.monto ?? c.Monto ?? 0);
         const inicialNum = Number(c.Inicial ?? c.inicial ?? totalNum);
         return {
-          id: c.IDCompra || c.id || c.ID,
-          uuid: c.uuid || `COM-${c.IDCompra || c.id || Date.now()}`,
+          id: cId,
+          uuid: cUuid,
           proveedor: c.Proveedor || c.proveedor || 'Proveedor Directo',
           proveedor_uuid: c.proveedor_uuid || null,
           fecha: c.Fecha || c.fecha || '',
           total: isNaN(totalNum) ? 0 : totalNum,
           inicial: isNaN(inicialNum) ? 0 : inicialNum,
+          almacen_uuid: c.almacen_uuid ?? null,
+          almacen_nombre: c.almacen_nombre ?? '',
+          concepto: c.concepto || c.Concepto || '',
           eliminado: (c.Eliminado == 1 || c.eliminado == 1) ? 1 : 0,
           updated_at: c.updated_at || c.Fecha || serverTime
         };
@@ -933,20 +1028,41 @@ export async function pullSync(req, res, next) {
     // 8. Compra Detalles (aislamiento estricto por cuenta_id = ?)
     let compra_detalles = [];
     try {
-      const resCD = await selectTenantRows('CompraDetalles', cuentaId, sinceSql);
-      compra_detalles = resCD.map((cd) => ({
-        id: cd.IDCompraDetalle || cd.id || cd.ID,
-        uuid: cd.uuid || `CD-${cd.IDCompraDetalle || cd.id || cd.ID}`,
-        compra_uuid: cd.compra_uuid || null,
-        producto_uuid: cd.producto_uuid || null,
-        producto: cd.Producto || cd.producto || '',
-        cantidad: Number(cd.Cantidad ?? cd.cantidad ?? 0),
-        precio: Number(cd.Precio ?? cd.precio ?? cd.Costo ?? cd.costo ?? 0),
-        total: Number(cd.Total ?? cd.total ?? 0),
-        fecha: cd.Fecha || cd.fecha || '',
-        eliminado: (cd.Eliminado == 1 || cd.eliminado == 1) ? 1 : 0,
-        updated_at: cd.updated_at || serverTime
-      }));
+      let resCD = [];
+      try {
+        resCD = await selectTenantRows('CompraDetalles', cuentaId, sinceSql);
+      } catch (eCDTable) {
+        if (eCDTable.code === 'ER_NO_SUCH_TABLE' || String(eCDTable.message).includes("doesn't exist")) {
+          resCD = await selectTenantRows('compra_detalles', cuentaId, sinceSql);
+        } else {
+          throw eCDTable;
+        }
+      }
+      compra_detalles = resCD.map((cd) => {
+        const cdId = cd.IDCompraDetalle ?? cd.id ?? cd.ID ?? null;
+        const cdCompraId = cd.compra_id ?? cd.IDCompra ?? cd.id_compra ?? null;
+        const resolvedCompraUuid =
+          cd.compra_uuid ||
+          cd.CompraUUID ||
+          (cdCompraId !== null && cdCompraId !== undefined ? (compraUuidById.get(String(cdCompraId)) || `COM-${cdCompraId}`) : null);
+        const qtyNum = Number(cd.Cantidad ?? cd.cantidad ?? 0);
+        const unitPrice = Number(cd.Precio ?? cd.precio ?? cd.Costo ?? cd.costo ?? 0);
+        const totalNum = Number(cd.Total ?? cd.total ?? 0) || (qtyNum * unitPrice);
+        return {
+          id: cdId,
+          uuid: cd.uuid || `CD-${cdId}`,
+          compra_uuid: resolvedCompraUuid,
+          compra_id: cdCompraId,
+          producto_uuid: cd.producto_uuid || cd.ProductoUUID || null,
+          producto: cd.Producto || cd.producto || cd.Nombre || cd.nombre || '',
+          cantidad: qtyNum,
+          precio: unitPrice,
+          total: totalNum,
+          fecha: cd.Fecha || cd.fecha || '',
+          eliminado: (cd.Eliminado == 1 || cd.eliminado == 1) ? 1 : 0,
+          updated_at: cd.updated_at || serverTime
+        };
+      });
     } catch (eCD) {
       console.warn('Sync compra_detalles pull warning:', eCD.message);
     }

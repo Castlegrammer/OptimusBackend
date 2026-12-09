@@ -141,6 +141,9 @@ export const syncCompraSchema = z.object({
   total_bs: numericField(0).optional(),
   tasa_bcv: numericField(0).optional(),
   inicial: numericField(0).optional(),
+  almacen_uuid: nullableString().optional(),
+  almacen_nombre: safeString('').optional(),
+  concepto: safeString('').optional(),
   eliminado: booleanFlag(0).optional(),
   updated_at: nullableString().optional()
 });
@@ -148,12 +151,16 @@ export const syncCompraSchema = z.object({
 // 8. Compra Detalle
 export const syncCompraDetalleSchema = z.object({
   uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID del detalle de compra es requerido'),
-  compra_uuid: safeString('').refine((v) => v.trim().length > 0, 'El UUID de la compra asociada es requerido'),
+  compra_uuid: safeString('').optional(),
+  compra_id: nullableString().optional(),
+  id_compra: nullableString().optional(),
   producto_uuid: nullableString().optional(),
-  producto: safeString('Producto'),
+  producto: safeString('').optional(),
+  nombre: safeString('').optional(),
   cantidad: numericField(1),
-  precio: numericField(0),
-  total: numericField(0),
+  precio: numericField(0).optional(),
+  costo: numericField(0).optional(),
+  total: numericField(0).optional(),
   fecha: safeString('').optional(),
   eliminado: booleanFlag(0).optional(),
   updated_at: nullableString().optional()
